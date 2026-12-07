@@ -113,6 +113,49 @@ def _resumen_descarga(df_log):
         for r in fallidas.itertuples():
             print(f"   - {r.league} {r.season}: {r.error}")
 
+
+def asignar_jornada(df):
+    """
+    Agrega matchday_home_team, matchday_away_team y matchday (= max de ambos).
+
+    Cuenta, por liga/temporada/equipo, cuántos partidos lleva cada equipo
+    ordenados por fecha. Debe aplicarse sobre la temporada COMPLETA y sin
+    duplicados. Es idempotente: se puede recalcular sobre datos ya procesados.
+    """
+    df = df.copy()
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df = df.drop(columns=["matchday_home_team", "matchday_away_team", "matchday"], errors="ignore")
+
+    df = (
+        df.sort_values(["league", "season", "date", "home_team", "away_team"])
+        .reset_index(drop=True)
+    )
+
+    local = df[["league", "season", "home_team"]].rename(columns={"home_team": "equipo"})
+    local["lado"] = "local"
+    visita = df[["league", "season", "away_team"]].rename(columns={"away_team": "equipo"})
+    visita["lado"] = "visitante"
+
+    largo = pd.concat([local, visita])            # el índice conserva el orden cronológico
+    largo = largo.sort_index(kind="stable")
+    largo["n"] = largo.groupby(["league", "season", "equipo"]).cumcount() + 1
+
+    df["matchday_home_team"] = largo.loc[largo["lado"] == "local", "n"]
+    df["matchday_away_team"] = largo.loc[largo["lado"] == "visitante", "n"]
+    df["matchday"] = df[["matchday_home_team", "matchday_away_team"]].max(axis=1)
+
+    for c in ("matchday_home_team", "matchday_away_team", "matchday"):
+        df[c] = df[c].astype("Int64")
+
+    # Reordenar: columnas de jornada justo después de 'season'
+    cols_jornada = ["matchday_home_team", "matchday_away_team", "matchday"]
+    otras = [c for c in df.columns if c not in cols_jornada]
+    pos = otras.index("season") + 1
+    df = df[otras[:pos] + cols_jornada + otras[pos:]]
+    
+    return df
+
+
 # ============================================================
 # 1. DESCARGA DE UNA TEMPORADA
 # ============================================================
@@ -193,9 +236,9 @@ def descargar_temporada(league, season):
     )
 
     # Validar información esencial
-    df = df.dropna(
-        subset=["date", "home_team", "away_team"]
-    )
+    df = df.dropna(subset=["date", "home_team", "away_team"])
+    df = df.drop_duplicates(subset=["date", "home_team", "away_team"])
+    df = asignar_jornada(df)
 
     return df, source
 
@@ -483,6 +526,9 @@ def validar_incremental(ruta=None, ruta_staging=None, tolerancia_partidos=2):
         nulos = int(g_new[criticas].isna().sum().sum()) if criticas else 0
         futuros = int((g_new["date"] > hoy).sum())
 
+        nulos_jornada = int(g_union["matchday"].isna().sum()) if "matchday" in g_union else len(g_union)
+        max_jornada = int(g_union["matchday"].max()) if nulos_jornada < len(g_union) else 0
+
         problemas = []
 
         if duplicados:
@@ -497,6 +543,10 @@ def validar_incremental(ruta=None, ruta_staging=None, tolerancia_partidos=2):
             problemas.append(f"{nulos} nulos en {criticas}")
         if futuros:
             problemas.append(f"{futuros} partidos con fecha futura")
+        if nulos_jornada:
+            problemas.append(f"{nulos_jornada} partidos sin jornada (¿histórico sin migrar?)")
+        if max_jornada > 2 * (n_equipos - 1):
+            problemas.append(f"jornada {max_jornada} excede {2 * (n_equipos - 1)}")
 
         filas.append({
             "league": league,
@@ -508,6 +558,7 @@ def validar_incremental(ruta=None, ruta_staging=None, tolerancia_partidos=2):
             "dif_partidos_equipos": dif_pj,
             "estado": "REVISAR" if problemas else "OK",
             "observaciones": "; ".join(problemas),
+            "matchday_max": max_jornada,
         })
 
     reporte = pd.DataFrame(filas)
@@ -554,6 +605,7 @@ def consolidar_incremental(ruta=None, ruta_staging=None, forzar=False,
 
     final = pd.concat([hist, nuevo], ignore_index=True, sort=False)
     final = final.drop_duplicates(subset=KEYS, keep="first")
+    final = asignar_jornada(final)
 
     # Escritura segura: archivo temporal y reemplazo
     tmp = ruta.with_suffix(".tmp.parquet")
@@ -565,6 +617,22 @@ def consolidar_incremental(ruta=None, ruta_staging=None, forzar=False,
     print(f"Histórico actualizado: {len(hist)} -> {len(final)} partidos")
     return True
 
+def agregar_jornada_a_historico(ruta=None):
+    """Calcula jornada sobre un histórico ya guardado (con respaldo previo)."""
+    ruta = _a_path(ruta) or config.DATASET_PATH
+    if not ruta.exists():
+        raise FileNotFoundError(f"No existe el histórico en {ruta}.")
+
+    respaldo = _respaldar(ruta)
+    print(f"Respaldo: {respaldo}")
+
+    df = asignar_jornada(pd.read_parquet(ruta))
+    tmp = ruta.with_suffix(".tmp.parquet")
+    _guardar_parquet(_con_date_key(df), tmp)
+    tmp.replace(ruta)
+
+    print(f"Jornada agregada a {len(df)} partidos.")
+    return df
 
 # ============================================================
 # 6. EJECUCIÓN DESDE LÍNEA DE COMANDOS
@@ -607,6 +675,9 @@ if __name__ == "__main__":
     p_c.add_argument("--ruta-staging", default=None)
     p_c.add_argument("--forzar", action="store_true")
 
+    p_j = sub.add_parser("jornada", parents=[comun], help="Agrega la jornada a un histórico existente")
+    p_j.add_argument("--ruta", default=None)
+
     args = parser.parse_args()
     
     config.VERBOSE_EXTRACTION = getattr(args, "verbose", False)
@@ -638,5 +709,8 @@ if __name__ == "__main__":
 
     elif args.comando == "consolidar":
         consolidar_incremental(args.ruta, args.ruta_staging, forzar=args.forzar)
+
+    elif args.comando == "jornada":
+        agregar_jornada_a_historico(args.ruta)
 
     print("\nProceso finalizado.")
