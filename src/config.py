@@ -108,4 +108,72 @@ SPAN_EMA_FEATURES_TEMPORADA = VENTANAS_MOVILES_FEATURES_RENDIMIENTO_RECIENTE
 INCLUIR_LOCALIA_FEATURES_EMA = True
 REINICIAR_POR_TEMPORADA_FEATURES_EMA = True
 
+# VARIABLES DE FORTALEZA EN ATAQUE Y DEFENSA
+INCLUIR_LOCALIA_FEATURES_FORTALEZA = True
+PRIOR_MATCHES_FEATURES_FORTALEZA = 5
+
+# VARIABLES DE H2H (ENFRENTAMIENTOS DIRECTOS)
+PRIOR_MATCHES_FEATURES_H2H = 5
+
+# VARIABLES DE ELO
+INITIAL_RATING_FEATURES_ELO = 1500
+K_FACTOR_FEATURES_ELO = 20
+HOME_ADVANTAGE_FEATURES_ELO = 65
+SEASON_REGRESSION_FEATURES_ELO = 0.75
+
+
+# ============================================================
+# 7. FEATURE ENGINEERING: SELECCIÓN DE VARIABLES
+# ============================================================
+
+# Control de los grupos y de las columnas que se incorporarán
+# al dataset final.
+#   enabled:
+#       True  -> ejecutar el grupo.
+#       False -> omitir el grupo.
+#   variables:
+#       None -> incluir todas las variables generadas por el grupo.
+#       []   -> no incluir variables de ese grupo.
+#       [...] -> incluir únicamente las columnas indicadas.
+# Los nombres deben coincidir exactamente con las columnas
+# generadas por cada función de features.py.
+
+FEATURES_CONFIG = {
+    "rendimiento_reciente": {
+        "enabled": True,
+        "variables": None,
+    },
+
+    "temporada": {
+        "enabled": True,
+        "variables": None,
+    },
+
+    "ema": {
+        "enabled": True,
+        "variables": None,
+    },
+
+    "fortaleza": {
+        "enabled": True,
+        "variables": None,
+    },
+
+    "h2h": {
+        "enabled": True,
+        "variables": None,
+    },
+
+    "elo": {
+        "enabled": True,
+        "variables": None,
+    },
+}
+
+# ============================================================
+# 8. FEATURE ENGINEERING: OUTPUT
+# ============================================================
+
+# Dataset final con las variables seleccionadas.
+PROCESSED_FEATURES_DATASET_PATH = PROCESSED_DATA_DIR / "la_liga_historico_features.parquet"
 
