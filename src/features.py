@@ -1,7 +1,7 @@
 
-
 import pandas as pd
 import numpy as np
+from pathlib import Path
 
 try:
     from . import config
@@ -944,3 +944,1372 @@ def crear_features_ema(
 
 
 
+# ============================================================
+# 8. FORTALEZA OFENSIVA Y DEFENSIVA
+# ============================================================
+
+def calcular_fortalezas_equipo(
+    historial_equipo,
+    historial_liga,
+    venue=None,
+    prior_matches=5
+):
+    """
+    Calcula la fortaleza ofensiva y defensiva de un equipo
+    en relación con el promedio de la liga.
+
+    La fortaleza ofensiva compara los goles marcados por el
+    equipo contra el promedio de goles de la liga.
+
+    La fortaleza defensiva compara el promedio de goles
+    recibidos por la liga contra los recibidos por el equipo.
+
+    Se utiliza smoothing para reducir valores extremos
+    cuando existen pocas observaciones.
+
+    Parameters
+    ----------
+    historial_equipo : pd.DataFrame
+        Historial elegible del equipo objetivo.
+
+    historial_liga : pd.DataFrame
+        Historial elegible de todos los equipos de la liga.
+
+    venue : str or None
+        None: considera todos los partidos.
+        home: considera únicamente partidos como local.
+        away: considera únicamente partidos como visitante.
+
+    prior_matches : int
+        Número equivalente de partidos utilizado para suavizar
+        las medias del equipo hacia el promedio de la liga.
+
+    Returns
+    -------
+    dict
+        Indicadores de fortaleza ofensiva y defensiva.
+    """
+
+    # --------------------------------------------------------
+    # 1. Filtrar por localía, cuando corresponda
+    # --------------------------------------------------------
+
+    if venue is not None:
+
+        historial_equipo = historial_equipo[
+            historial_equipo["venue"] == venue
+        ]
+
+        historial_liga = historial_liga[
+            historial_liga["venue"] == venue
+        ]
+
+    # --------------------------------------------------------
+    # 2. Eliminar registros sin resultados
+    # --------------------------------------------------------
+
+    historial_equipo = historial_equipo.dropna(
+        subset=["goals_for", "goals_against"]
+    )
+
+    historial_liga = historial_liga.dropna(
+        subset=["goals_for", "goals_against"]
+    )
+
+    # --------------------------------------------------------
+    # 3. Calcular promedios de referencia de la liga
+    # --------------------------------------------------------
+
+    if historial_liga.empty:
+
+        return {
+            "attack_strength": np.nan,
+            "defense_strength": np.nan,
+            "matches_strength": 0
+        }
+
+    promedio_goles_liga = historial_liga[
+        "goals_for"
+    ].mean()
+
+    promedio_goles_recibidos_liga = historial_liga[
+        "goals_against"
+    ].mean()
+
+    # Evitar divisiones entre cero
+    if (
+        pd.isna(promedio_goles_liga)
+        or pd.isna(promedio_goles_recibidos_liga)
+        or promedio_goles_liga <= 0
+        or promedio_goles_recibidos_liga <= 0
+    ):
+
+        return {
+            "attack_strength": np.nan,
+            "defense_strength": np.nan,
+            "matches_strength": 0
+        }
+
+    # --------------------------------------------------------
+    # 4. Calcular estadísticas del equipo
+    # --------------------------------------------------------
+
+    partidos = len(historial_equipo)
+
+    if partidos == 0:
+
+        return {
+            "attack_strength": np.nan,
+            "defense_strength": np.nan,
+            "matches_strength": 0
+        }
+
+    goles_marcados = historial_equipo[
+        "goals_for"
+    ].sum()
+
+    goles_recibidos = historial_equipo[
+        "goals_against"
+    ].sum()
+
+    # --------------------------------------------------------
+    # 5. Aplicar smoothing
+    # --------------------------------------------------------
+
+    # Se agregan observaciones equivalentes al promedio
+    # de la liga para estabilizar muestras pequeñas.
+
+    goles_marcados_suavizados = (
+        goles_marcados
+        + prior_matches * promedio_goles_liga
+    ) / (partidos + prior_matches)
+
+    goles_recibidos_suavizados = (
+        goles_recibidos
+        + prior_matches * promedio_goles_recibidos_liga
+    ) / (partidos + prior_matches)
+
+    # --------------------------------------------------------
+    # 6. Calcular fortalezas relativas
+    # --------------------------------------------------------
+
+    attack_strength = (
+        goles_marcados_suavizados /
+        promedio_goles_liga
+    )
+
+    defense_strength = (
+        promedio_goles_recibidos_liga /
+        goles_recibidos_suavizados
+    )
+
+    return {
+        "attack_strength": attack_strength,
+        "defense_strength": defense_strength,
+        "matches_strength": partidos
+    }
+
+
+def crear_features_fortaleza(
+    df,
+    incluir_localia=True,
+    prior_matches=5
+):
+    """
+    Genera características de fortaleza ofensiva y defensiva
+    para los equipos local y visitante.
+
+    Cada partido utiliza exclusivamente información disponible
+    antes del inicio de su jornada.
+
+    Se generan:
+        - Fortaleza ofensiva general.
+        - Fortaleza defensiva general.
+        - Fortaleza ofensiva específica por localía.
+        - Fortaleza defensiva específica por localía.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Dataset principal de partidos.
+
+    incluir_localia : bool
+        Si True, calcula indicadores específicos para partidos
+        como local y visitante.
+
+    prior_matches : int
+        Número de partidos equivalentes para smoothing.
+
+    Returns
+    -------
+    pd.DataFrame
+        Dataset original más las características de fortaleza.
+    """
+
+    # --------------------------------------------------------
+    # 1. Preparar dataset e historial por equipo
+    # --------------------------------------------------------
+
+    df_preparado = preparar_dataset_features(df)
+
+    historial = construir_historial_equipos(
+        df_preparado
+    )
+
+    registros = []
+
+    # --------------------------------------------------------
+    # 2. Calcular fortalezas para cada partido objetivo
+    # --------------------------------------------------------
+
+    for _, partido in df_preparado.iterrows():
+
+        registro = {
+            "_match_id": partido["_match_id"]
+        }
+
+        # Obtener todos los partidos elegibles de la liga.
+        # Este historial ya excluye la jornada objetivo,
+        # los partidos posteriores al corte y los aplazados
+        # que todavía no se habían disputado.
+        historial_elegible = obtener_historial_previo(
+            historial,
+            partido,
+            conservar_temporadas_anteriores=True
+        )
+
+        # ----------------------------------------------------
+        # 3. Fortaleza de local y visitante
+        # ----------------------------------------------------
+
+        equipos = [
+            ("home", partido["home_team"]),
+            ("away", partido["away_team"])
+        ]
+
+        for equipo_objetivo, equipo in equipos:
+
+            historial_equipo = historial_elegible[
+                historial_elegible["team"] == equipo
+            ].copy()
+
+            # Fortaleza general
+            fortalezas = calcular_fortalezas_equipo(
+                historial_equipo=historial_equipo,
+                historial_liga=historial_elegible,
+                venue=None,
+                prior_matches=prior_matches
+            )
+
+            registro[
+                f"{equipo_objetivo}_attack_strength"
+            ] = fortalezas["attack_strength"]
+
+            registro[
+                f"{equipo_objetivo}_defense_strength"
+            ] = fortalezas["defense_strength"]
+
+            registro[
+                f"{equipo_objetivo}_matches_strength"
+            ] = fortalezas["matches_strength"]
+
+            # ------------------------------------------------
+            # 4. Fortaleza específica por localía
+            # ------------------------------------------------
+
+            if incluir_localia:
+
+                venue = equipo_objetivo
+
+                fortalezas_localia = calcular_fortalezas_equipo(
+                    historial_equipo=historial_equipo,
+                    historial_liga=historial_elegible,
+                    venue=venue,
+                    prior_matches=prior_matches
+                )
+
+                registro[
+                    f"{equipo_objetivo}_attack_strength_{venue}"
+                ] = fortalezas_localia["attack_strength"]
+
+                registro[
+                    f"{equipo_objetivo}_defense_strength_{venue}"
+                ] = fortalezas_localia["defense_strength"]
+
+                registro[
+                    f"{equipo_objetivo}_matches_strength_{venue}"
+                ] = fortalezas_localia["matches_strength"]
+
+        registros.append(registro)
+
+    # --------------------------------------------------------
+    # 5. Integrar características con dataset original
+    # --------------------------------------------------------
+
+    features = pd.DataFrame(registros)
+
+    resultado = df_preparado.merge(
+        features,
+        on="_match_id",
+        how="left",
+        validate="one_to_one"
+    )
+
+    resultado = resultado.drop(
+        columns=["_match_id", "_fecha_corte"]
+    )
+
+    return resultado
+
+
+
+# ============================================================
+# 9. HEAD-TO-HEAD (H2H)
+# ============================================================
+
+def preparar_partidos_h2h(df):
+    """
+    Prepara los partidos para calcular características H2H.
+
+    La fecha de corte corresponde al primer día de la
+    jornada objetivo. Se excluye todo partido de ese día
+    y de fechas posteriores.
+    """
+
+    columnas = [
+        "league",
+        "season",
+        "matchday",
+        "date",
+        "home_team",
+        "away_team",
+        "FTHG",
+        "FTAG"
+    ]
+
+    faltantes = [col for col in columnas if col not in df.columns]
+
+    if faltantes:
+        raise ValueError(
+            f"Faltan columnas requeridas para H2H: {faltantes}"
+        )
+
+    partidos = df.copy().reset_index(drop=True)
+    partidos["_match_id"] = np.arange(len(partidos))
+
+    partidos["date"] = pd.to_datetime(
+        partidos["date"], errors="coerce"
+    )
+
+    partidos["season"] = pd.to_numeric(
+        partidos["season"], errors="coerce"
+    )
+
+    partidos["matchday"] = pd.to_numeric(
+        partidos["matchday"], errors="coerce"
+    )
+
+    partidos["FTHG"] = pd.to_numeric(
+        partidos["FTHG"], errors="coerce"
+    )
+
+    partidos["FTAG"] = pd.to_numeric(
+        partidos["FTAG"], errors="coerce"
+    )
+
+    if partidos[
+        ["league", "season", "matchday", "date"]
+    ].isna().any().any():
+        raise ValueError(
+            "Hay registros sin liga, temporada, jornada o fecha."
+        )
+
+    # Fecha de corte: medianoche del primer día de la jornada.
+    partidos["_fecha_corte"] = (
+        partidos["date"]
+        .dt.normalize()
+        .groupby([
+            partidos["league"],
+            partidos["season"],
+            partidos["matchday"]
+        ])
+        .transform("min")
+    )
+
+    return partidos
+
+
+def calcular_h2h_partido(
+    partidos,
+    partido,
+    last_n=5
+):
+    """
+    Calcula estadísticas H2H para un partido objetivo.
+
+    Considera enfrentamientos anteriores entre ambos equipos,
+    independientemente de quién haya jugado como local.
+
+    Solo utiliza resultados disponibles antes de la fecha
+    de corte de la jornada objetivo.
+    """
+
+    local = partido["home_team"]
+    visitante = partido["away_team"]
+
+    # Seleccionar enfrentamientos entre los dos equipos.
+    enfrentamientos = partidos[
+        (partidos["league"] == partido["league"])
+        & (
+            (
+                (partidos["home_team"] == local)
+                & (partidos["away_team"] == visitante)
+            )
+            |
+            (
+                (partidos["home_team"] == visitante)
+                & (partidos["away_team"] == local)
+            )
+        )
+        & (partidos["date"] < partido["_fecha_corte"])
+        & partidos["FTHG"].notna()
+        & partidos["FTAG"].notna()
+    ].copy()
+
+    # Orden cronológico y selección de los últimos N encuentros.
+    enfrentamientos = (
+        enfrentamientos
+        .sort_values(["date", "_match_id"])
+        .tail(last_n)
+    )
+
+    n = len(enfrentamientos)
+
+    if n == 0:
+        return {
+            "h2h_matches": 0,
+            "h2h_points_avg": np.nan,
+            "h2h_goals_avg": np.nan,
+            "h2h_goals_against_avg": np.nan,
+            "h2h_goal_difference_avg": np.nan,
+            "h2h_win_rate": np.nan,
+            "h2h_draw_rate": np.nan,
+            "h2h_loss_rate": np.nan
+        }
+
+    # Convertir cada enfrentamiento a la perspectiva
+    # del equipo local del partido que queremos predecir.
+    local_es_local_historico = (
+        enfrentamientos["home_team"] == local
+    )
+
+    goles_local = np.where(
+        local_es_local_historico,
+        enfrentamientos["FTHG"],
+        enfrentamientos["FTAG"]
+    )
+
+    goles_visitante = np.where(
+        local_es_local_historico,
+        enfrentamientos["FTAG"],
+        enfrentamientos["FTHG"]
+    )
+
+    puntos_local = np.select(
+        [
+            goles_local > goles_visitante,
+            goles_local == goles_visitante
+        ],
+        [3, 1],
+        default=0
+    )
+
+    puntos_visitante = np.select(
+        [
+            goles_visitante > goles_local,
+            goles_visitante == goles_local
+        ],
+        [3, 1],
+        default=0
+    )
+
+    victorias = (goles_local > goles_visitante).sum()
+    empates = (goles_local == goles_visitante).sum()
+    derrotas = (goles_local < goles_visitante).sum()
+
+    return {
+        "h2h_matches": n,
+
+        "h2h_points_avg": puntos_local.mean(),
+
+        "h2h_goals_avg": np.mean(goles_local),
+
+        "h2h_goals_against_avg": np.mean(goles_visitante),
+
+        "h2h_goal_difference_avg": (
+            np.mean(goles_local - goles_visitante)
+        ),
+
+        "h2h_win_rate": victorias / n,
+
+        "h2h_draw_rate": empates / n,
+
+        "h2h_loss_rate": derrotas / n,
+
+        # Perspectiva del visitante
+        "h2h_away_points_avg": puntos_visitante.mean(),
+
+        "h2h_away_win_rate": derrotas / n
+    }
+
+
+def crear_features_h2h(
+    df,
+    last_n=5
+):
+    """
+    Genera características Head-to-Head para cada partido.
+
+    Parámetros
+    ----------
+    df : pd.DataFrame
+        Dataset principal con la columna matchday.
+
+    last_n : int
+        Número máximo de enfrentamientos directos anteriores
+        utilizados para calcular las estadísticas.
+
+    Returns
+    -------
+    pd.DataFrame
+        Dataset original más las características H2H.
+    """
+
+    if last_n < 1:
+        raise ValueError("last_n debe ser mayor o igual a 1.")
+
+    partidos = preparar_partidos_h2h(df)
+
+    registros = []
+
+    for _, partido in partidos.iterrows():
+
+        features = calcular_h2h_partido(
+            partidos=partidos,
+            partido=partido,
+            last_n=last_n
+        )
+
+        features["_match_id"] = partido["_match_id"]
+
+        registros.append(features)
+
+    features_df = pd.DataFrame(registros)
+
+    resultado = partidos.merge(
+        features_df,
+        on="_match_id",
+        how="left",
+        validate="one_to_one"
+    )
+
+    return resultado.drop(
+        columns=["_match_id", "_fecha_corte"]
+    )
+
+
+
+
+# ============================================================
+# 10. ELO RATING
+# ============================================================
+
+def calcular_expectativa_elo(
+    rating_home,
+    rating_away,
+    home_advantage=65
+):
+    """
+    Calcula la expectativa de resultado del equipo local
+    mediante la fórmula Elo.
+
+    El resultado representa puntos esperados:
+    1 = victoria, 0.5 = empate, 0 = derrota.
+    """
+
+    diferencia = (
+        rating_home
+        + home_advantage
+        - rating_away
+    )
+
+    expectativa_home = (
+        1 / (1 + 10 ** (-diferencia / 400))
+    )
+
+    return expectativa_home
+
+
+def actualizar_rating_elo(
+    rating_home,
+    rating_away,
+    goals_home,
+    goals_away,
+    k_factor=20,
+    home_advantage=65
+):
+    """
+    Actualiza los ratings Elo de ambos equipos después
+    de un partido.
+
+    Resultado real:
+        Victoria local: 1
+        Empate: 0.5
+        Derrota local: 0
+
+    La actualización es de suma cero:
+    los puntos ganados por un equipo son los perdidos por otro.
+    """
+
+    if pd.isna(goals_home) or pd.isna(goals_away):
+        return rating_home, rating_away
+
+    expectativa_home = calcular_expectativa_elo(
+        rating_home,
+        rating_away,
+        home_advantage
+    )
+
+    if goals_home > goals_away:
+        resultado_home = 1.0
+
+    elif goals_home == goals_away:
+        resultado_home = 0.5
+
+    else:
+        resultado_home = 0.0
+
+    cambio = k_factor * (
+        resultado_home - expectativa_home
+    )
+
+    nuevo_rating_home = rating_home + cambio
+    nuevo_rating_away = rating_away - cambio
+
+    return nuevo_rating_home, nuevo_rating_away
+
+
+def calcular_ratings_elo_hasta_corte(
+    partidos,
+    fecha_corte,
+    league,
+    season_objetivo,
+    initial_rating=1500,
+    k_factor=20,
+    home_advantage=65,
+    season_regression=0.75
+):
+    """
+    Reconstruye los ratings Elo de los equipos utilizando
+    exclusivamente partidos anteriores a la fecha de corte.
+
+    Los encuentros de un mismo día se procesan en bloque:
+    todos utilizan los ratings existentes al inicio de ese día.
+
+    Esto evita que el orden arbitrario de los registros
+    genere información artificial entre partidos simultáneos.
+
+    La regresión hacia el rating inicial se aplica al comenzar
+    cada nueva temporada.
+    """
+
+    historial = partidos[
+        (partidos["league"] == league)
+        & (partidos["season"] <= season_objetivo)
+        & (partidos["date"] < fecha_corte)
+        & partidos["FTHG"].notna()
+        & partidos["FTAG"].notna()
+    ].copy()
+
+    historial = historial.sort_values(
+        ["season", "date", "_match_id"]
+    )
+
+    ratings = {}
+    temporada_actual = None
+
+    # Agrupar por temporada y día.
+    # Los partidos del mismo día se actualizan simultáneamente.
+    for (season, fecha), partidos_dia in historial.groupby(
+        [
+            "season",
+            historial["date"].dt.normalize()
+        ],
+        sort=True
+    ):
+
+        # Regresión de ratings al cambiar de temporada.
+        if temporada_actual is None:
+
+            temporada_actual = season
+
+        elif season != temporada_actual:
+
+            ratings = {
+                equipo: (
+                    initial_rating
+                    + season_regression * (
+                        rating - initial_rating
+                    )
+                )
+                for equipo, rating in ratings.items()
+            }
+
+            temporada_actual = season
+
+        cambios_dia = {}
+
+        # Todos los partidos del día utilizan los ratings
+        # disponibles antes de comenzar ese día.
+        for _, partido in partidos_dia.iterrows():
+
+            local = partido["home_team"]
+            visitante = partido["away_team"]
+
+            rating_home = ratings.get(
+                local,
+                initial_rating
+            )
+
+            rating_away = ratings.get(
+                visitante,
+                initial_rating
+            )
+
+            nuevo_home, nuevo_away = actualizar_rating_elo(
+                rating_home=rating_home,
+                rating_away=rating_away,
+                goals_home=partido["FTHG"],
+                goals_away=partido["FTAG"],
+                k_factor=k_factor,
+                home_advantage=home_advantage
+            )
+
+            # Acumular cambios sin modificar ratings
+            # hasta terminar todos los partidos del día.
+            cambios_dia[local] = (
+                cambios_dia.get(local, 0)
+                + nuevo_home - rating_home
+            )
+
+            cambios_dia[visitante] = (
+                cambios_dia.get(visitante, 0)
+                + nuevo_away - rating_away
+            )
+
+        # Aplicar simultáneamente los cambios del día.
+        for equipo, cambio in cambios_dia.items():
+
+            ratings[equipo] = (
+                ratings.get(equipo, initial_rating)
+                + cambio
+            )
+
+    return ratings
+
+
+def crear_features_elo(
+    df,
+    initial_rating=1500,
+    k_factor=20,
+    home_advantage=65,
+    season_regression=0.75
+):
+    """
+    Genera variables Elo para cada partido.
+
+    Variables:
+        home_elo_rating
+        away_elo_rating
+        elo_rating_difference
+        elo_home_expected_score
+        elo_away_expected_score
+
+    Los ratings se calculan utilizando exclusivamente
+    resultados anteriores al inicio de la jornada objetivo.
+
+    Los ratings se conservan entre temporadas aplicando
+    regresión hacia el rating inicial.
+    """
+
+    partidos = preparar_partidos_h2h(df)
+
+    # Caché para evitar reconstruir los ratings varias veces
+    # cuando diferentes partidos pertenecen a la misma jornada.
+    cache_ratings = {}
+
+    registros = []
+
+    for _, partido in partidos.iterrows():
+
+        clave = (
+            partido["league"],
+            partido["season"],
+            partido["matchday"]
+        )
+
+        if clave not in cache_ratings:
+
+            ratings = calcular_ratings_elo_hasta_corte(
+                partidos=partidos,
+                fecha_corte=partido["_fecha_corte"],
+                league=partido["league"],
+                season_objetivo=partido["season"],
+                initial_rating=initial_rating,
+                k_factor=k_factor,
+                home_advantage=home_advantage,
+                season_regression=season_regression
+            )
+
+            cache_ratings[clave] = ratings
+
+        ratings = cache_ratings[clave]
+
+        local = partido["home_team"]
+        visitante = partido["away_team"]
+
+        rating_home = ratings.get(
+            local,
+            initial_rating
+        )
+
+        rating_away = ratings.get(
+            visitante,
+            initial_rating
+        )
+
+        expectativa_home = calcular_expectativa_elo(
+            rating_home,
+            rating_away,
+            home_advantage
+        )
+
+        registros.append({
+            "_match_id": partido["_match_id"],
+
+            "home_elo_rating": rating_home,
+
+            "away_elo_rating": rating_away,
+
+            "elo_rating_difference": (
+                rating_home - rating_away
+            ),
+
+            "elo_home_expected_score": expectativa_home,
+
+            "elo_away_expected_score": (
+                1 - expectativa_home
+            )
+        })
+
+    features = pd.DataFrame(registros)
+
+    resultado = partidos.merge(
+        features,
+        on="_match_id",
+        how="left",
+        validate="one_to_one"
+    )
+
+    return resultado.drop(
+        columns=["_match_id", "_fecha_corte"]
+    )
+
+
+
+# ============================================================
+# 11. ORQUESTADOR DE FEATURE ENGINEERING
+# ============================================================
+
+def seleccionar_variables_grupo(
+    df_features,
+    columnas_originales,
+    nombre_grupo,
+    variables=None
+):
+    """
+    Selecciona las variables que se incorporarán al dataset
+    final para un grupo específico.
+
+    Parameters
+    ----------
+    df_features : pd.DataFrame
+        Dataset generado por la función del grupo.
+
+    columnas_originales : list
+        Columnas que pertenecían al dataset original.
+
+    nombre_grupo : str
+        Nombre del grupo de características.
+
+    variables : list or None
+        Lista de columnas que se desean conservar.
+        None significa conservar todas.
+
+    Returns
+    -------
+    pd.DataFrame
+        Dataset que contiene exclusivamente las variables
+        seleccionadas del grupo.
+    """
+
+    # Identificar las columnas generadas por el grupo.
+    columnas_generadas = [
+        col for col in df_features.columns
+        if col not in columnas_originales
+    ]
+
+    # None significa incluir todas las variables.
+    if variables is None:
+        seleccionadas = columnas_generadas
+
+    else:
+
+        if not isinstance(variables, list):
+            raise TypeError(
+                f"La selección de variables de '{nombre_grupo}' "
+                "debe ser una lista o None."
+            )
+
+        # Validar que todas las variables solicitadas existan.
+        inexistentes = [
+            col for col in variables
+            if col not in columnas_generadas
+        ]
+
+        if inexistentes:
+            raise ValueError(
+                f"Variables no encontradas en el grupo "
+                f"'{nombre_grupo}': {inexistentes}\n"
+                f"Variables disponibles: {columnas_generadas}"
+            )
+
+        seleccionadas = variables
+
+    return df_features[seleccionadas].copy()
+
+
+def generar_dataset_features(
+    df=None,
+    ruta_entrada=None,
+    ruta_salida=None,
+    guardar=True
+):
+    """
+    Ejecuta los grupos de feature engineering habilitados
+    en config.FEATURES_CONFIG y genera el dataset final.
+
+    Si no se proporciona un DataFrame, lee el dataset desde
+    config.DATASET_PATH.
+
+    Parameters
+    ----------
+    df : pd.DataFrame or None
+        Dataset de partidos. Si es None, se lee desde disco.
+
+    ruta_entrada : str or Path or None
+        Ruta del dataset de entrada.
+
+    ruta_salida : str or Path or None
+        Ruta donde se guardará el dataset final.
+
+    guardar : bool
+        Si True, guarda el dataset final en formato Parquet.
+
+    Returns
+    -------
+    pd.DataFrame
+        Dataset original más las características seleccionadas.
+    """
+
+    # --------------------------------------------------------
+    # 1. Cargar dataset de entrada
+    # --------------------------------------------------------
+
+    if df is None:
+
+        if ruta_entrada is None:
+            ruta_entrada = config.DATASET_PATH
+
+        ruta_entrada = Path(ruta_entrada)
+
+        if not ruta_entrada.exists():
+            raise FileNotFoundError(
+                f"No se encontró el dataset de entrada: "
+                f"{ruta_entrada}"
+            )
+
+        print(f"Leyendo dataset: {ruta_entrada}")
+
+        df = pd.read_parquet(ruta_entrada)
+
+    else:
+        df = df.copy()
+
+    # Conservar las columnas originales y el orden de las filas.
+    df = df.reset_index(drop=True)
+
+    columnas_originales = df.columns.tolist()
+
+    resultado = df.copy()
+
+    # --------------------------------------------------------
+    # 2. Definir las funciones y parámetros de cada grupo
+    # --------------------------------------------------------
+
+    grupos = {
+
+        "rendimiento_reciente": {
+            "funcion": crear_features_rendimiento_reciente,
+            "parametros": {
+                "ventanas": (
+                    config.VENTANAS_MOVILES_FEATURES_RENDIMIENTO_RECIENTE
+                ),
+                "min_periods": (
+                    config.MIN_PERIODS_FEATURES_RENDIMIENTO_RECIENTE
+                ),
+                "incluir_localia": (
+                    config.INCLUIR_LOCALIA_FEATURES_RENDIMIENTO_RECIENTE
+                ),
+            },
+        },
+
+        "temporada": {
+            "funcion": crear_features_temporada,
+            "parametros": {
+                "incluir_localia": (
+                    config.INCLUIR_LOCALIA_FEATURES_TEMPORADA
+                ),
+            },
+        },
+
+        "ema": {
+            "funcion": crear_features_ema,
+            "parametros": {
+                "spans": config.SPAN_EMA_FEATURES_TEMPORADA,
+                "incluir_localia": (
+                    config.INCLUIR_LOCALIA_FEATURES_EMA
+                ),
+                "reiniciar_por_temporada": (
+                    config.REINICIAR_POR_TEMPORADA_FEATURES_EMA
+                ),
+            },
+        },
+
+        "fortaleza": {
+            "funcion": crear_features_fortaleza,
+            "parametros": {
+                "incluir_localia": (
+                    config.INCLUIR_LOCALIA_FEATURES_FORTALEZA
+                ),
+                "prior_matches": (
+                    config.PRIOR_MATCHES_FEATURES_FORTALEZA
+                ),
+            },
+        },
+
+        "h2h": {
+            "funcion": crear_features_h2h,
+            "parametros": {
+                "last_n": config.PRIOR_MATCHES_FEATURES_H2H,
+            },
+        },
+
+        "elo": {
+            "funcion": crear_features_elo,
+            "parametros": {
+                "initial_rating": config.INITIAL_RATING_FEATURES_ELO,
+                "k_factor": config.K_FACTOR_FEATURES_ELO,
+                "home_advantage": config.HOME_ADVANTAGE_FEATURES_ELO,
+                "season_regression": (
+                    config.SEASON_REGRESSION_FEATURES_ELO
+                ),
+            },
+        },
+    }
+
+    # --------------------------------------------------------
+    # 3. Ejecutar grupos habilitados
+    # --------------------------------------------------------
+
+    for nombre_grupo, definicion in grupos.items():
+
+        configuracion_grupo = config.FEATURES_CONFIG.get(
+            nombre_grupo
+        )
+
+        if configuracion_grupo is None:
+            raise KeyError(
+                f"No existe configuración para el grupo "
+                f"'{nombre_grupo}' en FEATURES_CONFIG."
+            )
+
+        if not configuracion_grupo.get("enabled", False):
+            print(f"Omitiendo grupo: {nombre_grupo}")
+            continue
+
+        print(f"Generando grupo: {nombre_grupo}")
+
+        # Ejecutar la función correspondiente sobre el dataset
+        # original. Así todos los grupos usan la misma entrada.
+        df_grupo = definicion["funcion"](
+            df,
+            **definicion["parametros"]
+        )
+
+        # Validar que no se hayan perdido o agregado filas.
+        if len(df_grupo) != len(df):
+            raise ValueError(
+                f"El grupo '{nombre_grupo}' modificó el número "
+                "de filas del dataset."
+            )
+
+        # Seleccionar las variables solicitadas.
+        variables = configuracion_grupo.get("variables")
+
+        features_seleccionadas = seleccionar_variables_grupo(
+            df_features=df_grupo,
+            columnas_originales=columnas_originales,
+            nombre_grupo=nombre_grupo,
+            variables=variables
+        )
+
+        # Validar que no existan columnas duplicadas entre grupos.
+        duplicadas = [
+            col for col in features_seleccionadas.columns
+            if col in resultado.columns
+        ]
+
+        if duplicadas:
+            raise ValueError(
+                f"El grupo '{nombre_grupo}' intenta incorporar "
+                f"columnas que ya existen: {duplicadas}"
+            )
+
+        # Incorporar las variables al resultado.
+        resultado = pd.concat(
+            [
+                resultado,
+                features_seleccionadas.reset_index(drop=True)
+            ],
+            axis=1
+        )
+
+        print(
+            f"  Variables incorporadas: "
+            f"{len(features_seleccionadas.columns)}"
+        )
+
+    # --------------------------------------------------------
+    # 4. Guardar dataset final
+    # --------------------------------------------------------
+
+    if guardar:
+
+        if ruta_salida is None:
+            ruta_salida = config.PROCESSED_FEATURES_DATASET_PATH
+
+        ruta_salida = Path(ruta_salida)
+
+        # Crear directorios si todavía no existen.
+        ruta_salida.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        resultado.to_parquet(
+            ruta_salida,
+            index=False
+        )
+
+        print("\nFeature engineering finalizado.")
+        print(f"Dataset guardado en: {ruta_salida}")
+        print(f"Filas: {len(resultado):,}")
+        print(
+            f"Columnas originales: {len(columnas_originales)}"
+        )
+        print(
+            f"Columnas finales: {len(resultado.columns)}"
+        )
+        print(
+            f"Variables derivadas: "
+            f"{len(resultado.columns) - len(columnas_originales)}"
+        )
+
+    return resultado
+
+
+# ============================================================
+# 12. EJECUCIÓN DESDE LÍNEA DE COMANDOS
+# ============================================================
+
+if __name__ == "__main__":
+
+    import argparse
+
+    # --------------------------------------------------------
+    # 1. Configuración del parser
+    # --------------------------------------------------------
+
+    parser = argparse.ArgumentParser(
+        description=(
+            "Generación y selección de características "
+            "para el dataset de LaLiga."
+        )
+    )
+
+    sub = parser.add_subparsers(
+        dest="comando",
+        required=True
+    )
+
+    # --------------------------------------------------------
+    # 2. Subcomando: generar
+    # --------------------------------------------------------
+
+    p_g = sub.add_parser(
+        "generar",
+        help="Genera el dataset final de características."
+    )
+
+    p_g.add_argument(
+        "--entrada",
+        default=None,
+        help="Ruta del dataset histórico de entrada."
+    )
+
+    p_g.add_argument(
+        "--salida",
+        default=None,
+        help="Ruta del dataset final de características."
+    )
+
+    p_g.add_argument(
+        "--no-guardar",
+        action="store_true",
+        help="Devuelve el resultado sin guardarlo en disco."
+    )
+
+    # --------------------------------------------------------
+    # 3. Subcomando: resumen
+    # --------------------------------------------------------
+
+    sub.add_parser(
+        "resumen",
+        help="Muestra la configuración de feature engineering."
+    )
+
+    # --------------------------------------------------------
+    # 4. Subcomando: validar
+    # --------------------------------------------------------
+
+    p_v = sub.add_parser(
+        "validar",
+        help="Valida el dataset final generado."
+    )
+
+    p_v.add_argument(
+        "--ruta",
+        default=None,
+        help="Ruta del dataset final que se desea validar."
+    )
+
+    # --------------------------------------------------------
+    # 5. Procesar argumentos
+    # --------------------------------------------------------
+
+    args = parser.parse_args()
+
+    # --------------------------------------------------------
+    # 6. Ejecutar comando seleccionado
+    # --------------------------------------------------------
+
+    if args.comando == "generar":
+
+        generar_dataset_features(
+            ruta_entrada=args.entrada,
+            ruta_salida=args.salida,
+            guardar=not args.no_guardar
+        )
+
+    elif args.comando == "resumen":
+
+        print("\nCONFIGURACIÓN DE FEATURE ENGINEERING")
+        print("=" * 60)
+
+        for grupo, parametros in config.FEATURES_CONFIG.items():
+
+            estado = (
+                "HABILITADO"
+                if parametros["enabled"]
+                else "DESHABILITADO"
+            )
+
+            variables = parametros["variables"]
+
+            if variables is None:
+                seleccion = "Todas las variables disponibles"
+            elif len(variables) == 0:
+                seleccion = "Ninguna variable"
+            else:
+                seleccion = f"{len(variables)} variables seleccionadas"
+
+            print(f"\nGrupo: {grupo}")
+            print(f"Estado: {estado}")
+            print(f"Selección: {seleccion}")
+
+            if isinstance(variables, list):
+                for variable in variables:
+                    print(f"  - {variable}")
+
+        print("\n" + "=" * 60)
+
+    elif args.comando == "validar":
+
+        ruta = (
+            Path(args.ruta)
+            if args.ruta is not None
+            else config.PROCESSED_FEATURES_DATASET_PATH
+        )
+
+
+        if not ruta.exists():
+            raise FileNotFoundError(
+                f"No existe el dataset final: {ruta}"
+            )
+
+        df = pd.read_parquet(ruta)
+
+        columnas_originales = pd.read_parquet(
+            config.DATASET_PATH
+        ).columns.tolist()
+
+        columnas_features = [
+            col for col in df.columns
+            if col not in columnas_originales
+        ]
+
+        print("\nVALIDACIÓN DEL DATASET FINAL")
+        print("=" * 60)
+        print(f"Ruta: {ruta}")
+        print(f"Filas: {len(df):,}")
+        print(f"Columnas: {len(df.columns):,}")
+        print(f"Variables derivadas: {len(columnas_features):,}")
+
+        print("\nVariables generadas:")
+        for columna in columnas_features:
+            print(f"  - {columna}")
+
+        print("\nValidación finalizada.")
+
+    print("\nProceso finalizado.")
