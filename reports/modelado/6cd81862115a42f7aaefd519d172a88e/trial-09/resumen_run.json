@@ -1,0 +1,43 @@
+{
+  "run_id": "00993368a3044466aa95ba3cc1382545",
+  "model": "xgboost",
+  "parameters": {
+    "data_version": "4975a0f5e7ef",
+    "data_sha256": "4975a0f5e7ef4f440ef584f762fe7b5d94faedcd27f96167b3b727ecb41a515e",
+    "data_rows": 3420,
+    "data_rows_pool": 3040,
+    "data_rows_test": 380,
+    "n_features": 167,
+    "n_folds": 4,
+    "temporadas": "2017-2025",
+    "temporada_test": 2025,
+    "min_temporadas_train": 4,
+    "random_state": 42,
+    "python_version": "3.13.15",
+    "source_tree_sha256": "3d409805bd52128fc89f944455a76142e4fd5839d94460fe80d621ee08e7aec5",
+    "environment_lock_sha256": "5742c63865b73282a0195ffa8a01e209bbed385a3aff8a1eea1e374f7be305e9",
+    "version_mlflow": "3.18.1",
+    "version_pandas": "3.1.2",
+    "version_pyarrow": "26.0.1",
+    "version_numpy": "2.5.5",
+    "version_scikit-learn": "1.9.1",
+    "version_xgboost": "3.4.1",
+    "max_depth": 2,
+    "min_child_weight": 13,
+    "subsample": 0.51719,
+    "colsample_bytree": 0.93652,
+    "reg_lambda": 0.49939,
+    "n_estimators": 122,
+    "learning_rate": 0.03
+  },
+  "metrics": {
+    "validation_log_loss": 0.9835365252664406,
+    "validation_rps": 0.19638896251093307,
+    "validation_accuracy": 0.5328947368421052,
+    "validation_roc_auc": 0.6730421820622369,
+    "validation_pr_auc": 0.4957999767844734,
+    "validation_f1": 0.4035265962570944,
+    "validation_precision": 0.42384642977955916,
+    "validation_recall": 0.46027359869782025
+  }
+}

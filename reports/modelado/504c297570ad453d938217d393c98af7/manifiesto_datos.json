@@ -1,0 +1,11 @@
+{
+  "data_version": "4975a0f5e7ef",
+  "sha256": "4975a0f5e7ef4f440ef584f762fe7b5d94faedcd27f96167b3b727ecb41a515e",
+  "archivo": "la_liga_historico_features.parquet",
+  "n_filas": 3420,
+  "n_filas_pool": 3040,
+  "n_filas_test": 380,
+  "n_features": 167,
+  "n_folds": 4,
+  "temporadas": "2017-2025"
+}
