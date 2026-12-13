@@ -171,10 +171,10 @@ def descargar_temporada(league, season):
     """
 
     try:
-        # Intento 1: soccerdata
+        # Intento 1: soccerdata (preferido)
         mh = sd.MatchHistory(
             leagues=league,
-            seasons=season
+            seasons=f"{season}-{season + 1}"     # "2021-2022", no 2021
         )
 
         df = mh.read_games().reset_index()
@@ -238,6 +238,17 @@ def descargar_temporada(league, season):
     # Validar información esencial
     df = df.dropna(subset=["date", "home_team", "away_team"])
     df = df.drop_duplicates(subset=["date", "home_team", "away_team"])
+
+    # Validar que las fechas correspondan a la temporada pedida
+    inicio = pd.Timestamp(season, 7, 1)
+    fin = pd.Timestamp(season + 1, 7, 31)
+    fuera = df[(df["date"] < inicio) | (df["date"] > fin)]
+    if len(fuera) > 0:
+        raise ValueError(
+            f"{league} {season}: {len(fuera)} partidos fuera de "
+            f"{inicio.date()} - {fin.date()}. Temporada mal descargada."
+        )
+
     df = asignar_jornada(df)
 
     return df, source

@@ -96,7 +96,7 @@ CALENDAR_STAGING_PATH = RAW_DATA_DIR / "calendario_incremental_staging.parquet"
 # ============================================================
 
 # VARIABLES DE RENDIMIENTO RECIENTE
-VENTANAS_MOVILES_FEATURES_RENDIMIENTO_RECIENTE = (3, 5)
+VENTANAS_MOVILES_FEATURES_RENDIMIENTO_RECIENTE = (5,)
 INCLUIR_LOCALIA_FEATURES_RENDIMIENTO_RECIENTE = True
 MIN_PERIODS_FEATURES_RENDIMIENTO_RECIENTE = 1
 
@@ -177,3 +177,69 @@ FEATURES_CONFIG = {
 # Dataset final con las variables seleccionadas.
 PROCESSED_FEATURES_DATASET_PATH = PROCESSED_DATA_DIR / "la_liga_historico_features.parquet"
 
+# ============================================================
+# 9. MODELADO Y MLFLOW
+# ============================================================
+
+# --- Esquema de validación (temporadas = año de inicio) ---
+PRIMERA_TEMPORADA_MODELO = 2017   # 2016 se excluye (arranque en frío)
+TEMPORADA_TEST = 2025             # última temporada completa
+TEMPORADA_FUTURO = 2026           # en curso: fuera del modelo por ahora
+MIN_TEMPORADAS_TRAIN = 4          # primer fold walk-forward valida en 2021
+
+# --- Target ---
+COLUMNA_TARGET = "FTR"
+MAPA_TARGET = {"H": 0, "D": 1, "A": 2}
+CLASES = ("Local", "Empate", "Visitante")
+
+# --- XGBoost ---
+XGB_LEARNING_RATE = 0.03
+XGB_N_ESTIMATORS_MAX = 1000       # tope; el número final se elige en validación
+XGB_PARAM_GRID = {
+    "max_depth": [2, 3, 4],
+    "min_child_weight": [5, 20],
+    "subsample": [0.8],
+    "colsample_bytree": [0.7],
+    "reg_lambda": [1.0, 10.0],
+}
+# Espacio de búsqueda para Optuna (cubre y amplía la grilla).
+#   int/float: {"type", "low", "high", "log"(opcional)}; categorical: {"type", "choices"}
+XGB_OPTUNA_SPACE = {
+    "max_depth": {"type": "int", "low": 2, "high": 6},
+    "min_child_weight": {"type": "int", "low": 4, "high": 50, "log": True},
+    "subsample": {"type": "float", "low": 0.5, "high": 1.0},
+    "colsample_bytree": {"type": "float", "low": 0.3, "high": 1.0},
+    "reg_lambda": {"type": "float", "low": 0.1, "high": 50.0, "log": True},
+}
+OPTUNA_N_TRIALS = 40
+OPTUNA_SEED = RANDOM_STATE
+
+# Parámetros del candidato cuando no se hace búsqueda previa
+XGB_PARAMS_POR_DEFECTO = {
+    "max_depth": 3,
+    "min_child_weight": 20,
+    "subsample": 0.8,
+    "colsample_bytree": 0.7,
+    "reg_lambda": 10.0,
+}
+
+# --- MLflow: nombres (único lugar donde se definen) ---
+EXPERIMENT_NAME = "laliga-modelado"          # experimento en MLflow
+REGISTERED_MODEL_NAME = "laliga-xgboost"     # nombre en el Model Registry
+MODEL_NAME = "xgboost"                       # nombre del modelo en runs y parámetros
+MODEL_FAMILY = "xgboost"                     # etiqueta model_family de los runs
+BASELINE_REFERENCE = "elo_logit"             # baseline que el candidato debe superar
+
+# Métrica con la que se elige y se promueve (siempre de validación, nunca de test)
+SELECTION_METRIC = "validation_log_loss"
+SELECTION_DIRECTION = "min"                  # "min" o "max"
+
+# --- MLflow: almacenamiento ---
+# SQLite relativo a la raíz del proyecto (ejecuta siempre desde la raíz).
+MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
+MLFLOW_ARTIFACTS_DIR = PROJECT_ROOT / "mlartifacts"
+MODELING_OUTPUT_DIR = REPORTS_DIR / "modelado"
+
+# Mejora mínima (en la métrica de selección) para promover un modelo:
+# frente al baseline de referencia y frente al champion vigente.
+MIN_IMPROVEMENT_METRICA = 0.003
