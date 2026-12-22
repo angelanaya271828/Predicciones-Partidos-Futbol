@@ -31,7 +31,9 @@ PYFUNC_SKLEARN_PATH = Path(__file__).with_name("pyfunc_sklearn.py")        # reg
 COLUMNAS_PROBA = ["prob_local", "prob_empate", "prob_visitante"]
 
 # Archivos generados que no cuentan como "cambios sin commit".
-GENERATED_PATHS = ("data", "reports", "models", "mlartifacts", "mlruns", "mlflow.db")
+GENERATED_PATHS = (
+    "data", "reports", "models", "mlartifacts", "mlruns", "mlflow.db", "respaldo_mlflow",
+)
 
 
 # ============================================================
@@ -67,7 +69,9 @@ def _sha256_o_ausente(path: Path) -> str:
 class SourceSnapshot:
     """Identifica HEAD y conserva exactamente el código ejecutado aunque no esté committed."""
 
-    EXTRA_FILES = ("pyproject.toml", "requirements.txt", "uv.lock", ".python-version")
+    EXTRA_FILES = (
+        "pyproject.toml", "requirements.txt", "requirements-dev.txt", "uv.lock", ".python-version",
+    )
 
     def __init__(self, root: Path = config.PROJECT_ROOT):
         self.root = root
@@ -89,7 +93,8 @@ class SourceSnapshot:
                 output.write(path, name)
 
         lock = next(
-            (self.root / n for n in ("uv.lock", "requirements.txt") if (self.root / n).exists()),
+            (self.root / n for n in ("uv.lock", "requirements-dev.txt", "requirements.txt")
+                if (self.root / n).exists()),
             None,
         )
 
