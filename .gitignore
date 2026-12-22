@@ -242,6 +242,14 @@ credentials.json
 *.parquet
 *.pkl
 
+data/*
+!data/processed/
+data/processed/*
+!data/processed/ligas_historico_features.parquet
+
+!respaldo_mlflow/
+!respaldo_mlflow/*
+
 # Jupyter
 .ipynb_checkpoints/
 
