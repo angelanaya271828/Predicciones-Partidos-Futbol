@@ -171,8 +171,17 @@ class BusquedaOptuna:
 # 3. FÁBRICA
 # ============================================================
 
-def crear_buscador(metodo: str, n_trials: int | None = None):
-    """Devuelve la estrategia de búsqueda pedida ('grid' u 'optuna')."""
+def crear_buscador(
+    metodo: str,
+    n_trials: int | None = None,
+    grid: dict | None = None,
+    espacio: dict | None = None,
+):
+    """Devuelve la estrategia de búsqueda pedida ('grid' u 'optuna').
+
+    `grid` y `espacio` permiten usar los de otra familia de modelos; si no se
+    pasan, se usan los de XGBoost (comportamiento anterior).
+    """
 
     metodo = metodo.lower().strip()
 
@@ -181,10 +190,10 @@ def crear_buscador(metodo: str, n_trials: int | None = None):
             raise ValueError(
                 "--n-trials solo aplica a optuna: la grilla evalúa todas sus combinaciones."
             )
-        return BusquedaGrid()
+        return BusquedaGrid(grid)
 
     if metodo == "optuna":
-        return BusquedaOptuna(n_trials=n_trials)
+        return BusquedaOptuna(n_trials=n_trials, espacio=espacio)
 
     raise ValueError(
         f"Método de búsqueda desconocido: {metodo!r}. Usa uno de: {', '.join(METODOS)}."

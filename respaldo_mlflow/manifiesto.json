@@ -1,0 +1,23 @@
+{
+  "version_formato": 1,
+  "exportado_en": "2026-12-22T03:09:45+00:00",
+  "backend": "sqlite",
+  "mlflow_version": "3.18.1",
+  "experimento": "laliga-modelado",
+  "modelo_registrado": "laliga-xgboost",
+  "n_runs": 126,
+  "n_runs_por_categoria": {
+    "trial": 118,
+    "baseline": 4,
+    "suite_baselines": 2,
+    "busqueda": 2
+  },
+  "n_versiones_modelo": 0,
+  "version_champion": null,
+  "seleccion": {
+    "metrica": "validation_log_loss",
+    "direccion": "min",
+    "baseline_referencia": "elo_logit",
+    "mejora_minima": 0.003
+  }
+}

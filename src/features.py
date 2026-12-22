@@ -1,3 +1,20 @@
+"""
+Ingeniería de variables para predecir resultados de fútbol.
+
+Principios que garantizan que no haya fuga de datos (leakage):
+
+1. Corte por bloque. Cada partido solo "ve" partidos con fecha estrictamente
+   anterior a la medianoche del primer día de su bloque (`fecha_inicio_bloque`,
+   calculada por liga y temporada en dataset.asignar_jornada). Se excluyen la
+   jornada completa, los partidos del mismo día y todo lo posterior.
+2. Aislamiento por liga. Todo historial, promedio de liga, H2H y rating Elo se
+   filtra primero por `league`, así que el consolidado multiliga no mezcla
+   información aunque dos ligas compartan nombres de equipo.
+3. Sin resultado no hay historial. Los partidos sin goles (futuros) nunca
+   alimentan una variable, pero sí reciben variables calculadas del pasado.
+
+Uso: `python -m src.features generar | resumen | validar`.
+"""
 
 import pandas as pd
 import numpy as np
@@ -10,18 +27,65 @@ except ImportError:
 
 
 # ============================================================
+# 0. FECHA DE CORTE POR BLOQUE
+# ============================================================
+
+def _calcular_fecha_corte(df):
+    """
+    Calcula la fecha de corte de cada partido.
+
+    La fecha de corte es la medianoche del primer día de su bloque
+    (`fecha_inicio_bloque`). Un partido reprogramado forma su propio bloque, por
+    lo que usa todo lo jugado antes de su fecha real.
+
+    Args:
+        df: partidos con `fecha_inicio_bloque`.
+
+    Returns:
+        pd.Series de Timestamps normalizados, alineada con `df`.
+
+    Raises:
+        ValueError: si falta la columna o hay valores nulos.
+    """
+    if "fecha_inicio_bloque" not in df.columns:
+        raise ValueError(
+            "Falta 'fecha_inicio_bloque'. Regenera el histórico con "
+            "`python -m src.dataset jornada`."
+        )
+
+    fecha = pd.to_datetime(
+        df["fecha_inicio_bloque"],
+        errors="coerce"
+    ).dt.normalize()
+
+    if fecha.isna().any():
+        raise ValueError(
+            "Existen partidos sin fecha_inicio_bloque."
+        )
+
+    return fecha
+
+
+# ============================================================
 # 1. PREPARACIÓN DEL DATASET
 # ============================================================
 
 def preparar_dataset_features(df):
     """
-    Valida y prepara el dataset para generar características.
+    Valida y normaliza el dataset antes de generar variables.
 
-    La fecha de corte de cada jornada corresponde al inicio
-    del primer día en que se disputa algún partido de esa jornada.
+    Revisa las columnas obligatorias, convierte tipos (fecha, temporada, jornada,
+    goles) y agrega dos columnas auxiliares: `_match_id` (único en todo el
+    consolidado, no por liga) y `_fecha_corte`.
 
-    Esto permite excluir todos los partidos del mismo día,
-    aunque sus horarios sean diferentes.
+    Args:
+        df: partidos de una o varias ligas.
+
+    Returns:
+        Copia con índice reiniciado y columnas `_match_id` y `_fecha_corte`.
+
+    Raises:
+        ValueError: si faltan columnas o hay fecha, temporada o jornada nulas.
     """
 
     columnas_requeridas = [
@@ -87,18 +151,8 @@ def preparar_dataset_features(df):
             "Corrige estos registros antes de generar features."
         )
 
-    # La fecha de corte es la medianoche del primer día
-    # en que se disputa la jornada.
-    resultado["_fecha_corte"] = (
-        resultado["date"]
-        .dt.normalize()
-        .groupby([
-            resultado["league"],
-            resultado["season"],
-            resultado["matchday"]
-        ])
-        .transform("min")
-    )
+    # La fecha de corte es la medianoche del primer día del bloque.
+    resultado["_fecha_corte"] = _calcular_fecha_corte(resultado)
 
     return resultado
 
@@ -109,11 +163,18 @@ def preparar_dataset_features(df):
 
 def construir_historial_equipos(df):
     """
-    Transforma cada partido en dos registros:
-    uno para el local y otro para el visitante.
+    Convierte cada partido en dos filas: una por equipo (formato largo).
 
-    Conserva liga, temporada y jornada para poder determinar
-    qué información estaba disponible al predecir cada partido.
+    Cada fila trae la perspectiva del equipo (goles a favor/en contra, puntos,
+    victoria/empate/derrota, portería a cero y estadísticas como tiros, córners o
+    xG si existen). Conserva `league`, `season`, `date` y `venue` para filtrar
+    después. Los partidos sin resultado quedan en NaN.
+
+    Args:
+        df: partidos preparados.
+
+    Returns:
+        DataFrame con 2 × n_partidos filas.
     """
 
     df = df.copy().reset_index(drop=True)
@@ -228,12 +289,7 @@ def construir_historial_equipos(df):
 
 
 def construir_historial_temporada(df):
-    """
-    Construye el historial de temporada por equipo.
-
-    Mantiene el nombre de la función original para conservar
-    compatibilidad con el resto del proyecto.
-    """
+    """Alias de compatibilidad: prepara `df` y devuelve su historial por equipo."""
 
     df_preparado = preparar_dataset_features(df)
 
@@ -250,16 +306,23 @@ def obtener_historial_previo(
     conservar_temporadas_anteriores=True
 ):
     """
-    Obtiene exclusivamente los partidos disponibles antes
-    de la jornada del encuentro objetivo.
+    Devuelve el historial disponible antes de un partido (filtro anti-fuga).
 
-    Reglas:
-    - Solo partidos con resultado disponible.
-    - Solo partidos anteriores a la fecha de corte.
-    - Se excluyen todas las jornadas posteriores o iguales
-      a la jornada objetivo de la temporada actual.
-    - Se pueden conservar temporadas anteriores.
-    - Los partidos aplazados posteriores al corte se excluyen.
+    Conserva una fila solo si cumple todo lo siguiente:
+    - es de la misma liga que el partido;
+    - su fecha es estrictamente anterior a `_fecha_corte` (excluye la jornada,
+      los partidos del mismo día y todo lo posterior);
+    - tiene resultado;
+    - es de la temporada del partido o anterior (solo la actual si
+      `conservar_temporadas_anteriores=False`).
+
+    Args:
+        historial: salida de `construir_historial_equipos`.
+        partido: fila de `preparar_dataset_features` (con `_fecha_corte`).
+        conservar_temporadas_anteriores: si es False, solo la temporada actual.
+
+    Returns:
+        Copia del historial elegible de todos los equipos de esa liga.
     """
 
     misma_liga = (
@@ -279,31 +342,24 @@ def obtener_historial_previo(
         historial["season"] == partido["season"]
     )
 
-    jornada_anterior = (
-        historial["matchday"] < partido["matchday"]
-    )
-
+    # La fecha de corte (inicio del bloque) ya excluye la jornada
+    # objetivo y todo lo posterior, incluidos los partidos pendientes
+    # que se juegan después; no hace falta filtrar por matchday.
     if conservar_temporadas_anteriores:
 
         temporada_elegible = (
             historial["season"] <= partido["season"]
         )
 
-        jornada_elegible = (
-            ~misma_temporada | jornada_anterior
-        )
-
     else:
 
         temporada_elegible = misma_temporada
-        jornada_elegible = jornada_anterior
 
     mascara = (
         misma_liga &
         antes_del_corte &
         resultado_disponible &
-        temporada_elegible &
-        jornada_elegible
+        temporada_elegible
     )
 
     return historial.loc[mascara].copy()
@@ -360,12 +416,17 @@ def seleccionar_historial_equipo(
     conservar_temporadas_anteriores=True
 ):
     """
-    Devuelve el historial elegible de un equipo.
+    Historial elegible de un equipo, en orden cronológico.
 
-    venue:
-        None  -> todos sus partidos.
-        home  -> solamente sus partidos como local.
-        away  -> solamente sus partidos como visitante.
+    Args:
+        historial: historial de todos los equipos.
+        partido: partido objetivo (define liga y fecha de corte).
+        equipo: equipo cuyo historial se quiere.
+        venue: None (todos sus partidos), "home" o "away".
+        conservar_temporadas_anteriores: ver `obtener_historial_previo`.
+
+    Returns:
+        Historial del equipo ordenado por (`date`, `match_id`).
     """
 
     elegibles = obtener_historial_previo(
@@ -394,7 +455,15 @@ def calcular_metricas_recientes(
     min_periods
 ):
     """
-    Calcula promedios móviles sobre el historial elegible.
+    Calcula promedios de los últimos N partidos de un equipo.
+
+    Args:
+        historial_equipo: historial elegible, ordenado cronológicamente.
+        ventanas: tamaños de ventana N.
+        min_periods: mínimo de datos válidos por métrica; si no se alcanza, NaN.
+
+    Returns:
+        dict con `matches_last_{N}` y `{metrica}_avg_last_{N}`.
     """
 
     datos = {}
@@ -424,7 +493,17 @@ def calcular_metricas_recientes(
 
 def calcular_metricas_temporada(historial_equipo):
     """
-    Calcula acumulados y promedios de la temporada actual.
+    Calcula acumulados y promedios del historial recibido.
+
+    Se espera el historial de la temporada en curso. Sin partidos, los promedios
+    quedan en NaN.
+
+    Args:
+        historial_equipo: historial elegible del equipo.
+
+    Returns:
+        dict con `matches_played`, totales (`points_total`, `wins_total`, ...),
+        `points_per_match`, `win_rate`, `goals_for_avg` y `goals_against_avg`.
     """
 
     datos = {}
@@ -480,7 +559,16 @@ def calcular_metricas_temporada(historial_equipo):
 
 def calcular_metricas_ema(historial_equipo, spans):
     """
-    Calcula EMA utilizando exclusivamente el historial elegible.
+    Calcula la media móvil exponencial (EMA) de las métricas de `METRICAS_EMA`.
+
+    Usa `ewm(adjust=False)` sobre la serie sin NaN y toma el último valor.
+
+    Args:
+        historial_equipo: historial elegible, ordenado cronológicamente.
+        spans: spans de la EMA.
+
+    Returns:
+        dict con `{metrica}_ema_{span}`; NaN si no hay datos.
     """
 
     datos = {}
@@ -520,9 +608,29 @@ def generar_features_por_partido(
     reiniciar_por_temporada=True
 ):
     """
-    Función central que genera las características de cada partido.
+    Motor común de los grupos reciente, temporada y EMA.
 
-    Cada encuentro utiliza su propio historial elegible.
+    Para cada partido y para local y visitante, toma el historial previo (misma
+    liga, antes del corte) y calcula las métricas del `tipo`. Con
+    `incluir_localia`, repite el cálculo solo con los partidos del equipo en su
+    condición actual: el local usa sus partidos como local y el visitante, los
+    suyos como visitante (sufijos `_home` y `_away`).
+
+    Alcance temporal: "temporada" usa solo la temporada actual; "ema" también si
+    `reiniciar_por_temporada`; "reciente" cruza temporadas.
+
+    Args:
+        df: partidos de una o varias ligas.
+        tipo: "reciente", "temporada" o "ema".
+        incluir_localia: si agrega las variantes por localía.
+        ventanas, min_periods: parámetros de "reciente".
+        spans, reiniciar_por_temporada: parámetros de "ema".
+
+    Returns:
+        DataFrame con `_match_id` y las columnas `home_*` y `away_*`.
+
+    Raises:
+        ValueError: si `tipo` no existe.
     """
 
     df_preparado = preparar_dataset_features(df)
@@ -661,12 +769,11 @@ def calcular_ventanas_moviles(
     min_periods=1
 ):
     """
-    Calcula ventanas móviles sobre un historial previamente
-    filtrado y ordenado.
+    Auxiliar heredado (el pipeline no lo usa): medias móviles con `shift(1)`.
 
-    Función auxiliar compatible con el enfoque anterior.
-    Para generar características sin leakage, utiliza
-    crear_features_rendimiento_reciente().
+    Agrupa por liga, temporada y equipo, por lo que reinicia cada temporada y no
+    excluye al resto de la jornada. Para variables sin fuga usa
+    `crear_features_rendimiento_reciente`.
     """
 
     historial = historial.copy()
@@ -709,10 +816,17 @@ def crear_features_rendimiento_reciente(
     incluir_localia=None
 ):
     """
-    Genera características de rendimiento reciente.
+    Genera variables de rendimiento reciente (últimos N partidos).
 
-    Utiliza ventanas móviles de los partidos elegibles
-    anteriores a la jornada objetivo.
+    Incluye temporadas anteriores. Ejemplos: `home_points_avg_last_5`,
+    `away_goals_for_avg_last_5_away`.
+
+    Args:
+        df: partidos de una o varias ligas.
+        ventanas, min_periods, incluir_localia: si son None, se toman de `config`.
+
+    Returns:
+        `df` original más las variables nuevas, con el mismo número de filas.
     """
 
     if ventanas is None:
@@ -752,11 +866,11 @@ def crear_features_rendimiento_reciente(
 
 def calcular_acumulados(historial, group_cols):
     """
-    Calcula acumulados excluyendo el partido actual.
+    Auxiliar heredado (el pipeline no lo usa): acumulados con `shift(1)`.
 
-    Se conserva como función auxiliar para análisis de un
-    historial ordenado. La función pública de generación
-    utiliza el filtro por jornada.
+    Si se usa, `group_cols` debe incluir "league" para no mezclar ligas. No
+    excluye al resto de la jornada; para variables sin fuga usa
+    `crear_features_temporada`.
     """
 
     historial = historial.copy()
@@ -816,10 +930,17 @@ def crear_features_temporada(
     incluir_localia=None
 ):
     """
-    Genera acumulados de temporada para local y visitante.
+    Genera acumulados de la temporada en curso para local y visitante.
 
-    Los acumulados se reinician por temporada y excluyen
-    todos los partidos de la jornada objetivo.
+    Se reinician cada temporada y solo usan partidos anteriores al corte.
+    Ejemplos: `home_points_per_match`, `away_wins_total`.
+
+    Args:
+        df: partidos de una o varias ligas.
+        incluir_localia: si es None, se toma de `config`.
+
+    Returns:
+        `df` original más las variables nuevas.
     """
 
     if incluir_localia is None:
@@ -855,10 +976,10 @@ def calcular_ema(
     group_cols=None
 ):
     """
-    Calcula EMA excluyendo el registro actual.
+    Auxiliar heredado (el pipeline no lo usa): EMA con `shift(1)`.
 
-    Se conserva para trabajar con historiales previamente
-    ordenados y filtrados.
+    `group_cols` por defecto es (liga, temporada, equipo). Para variables sin
+    fuga usa `crear_features_ema`.
     """
 
     historial = historial.copy()
@@ -906,10 +1027,18 @@ def crear_features_ema(
     reiniciar_por_temporada=None
 ):
     """
-    Genera características EMA para local y visitante.
+    Genera medias móviles exponenciales de resultados para local y visitante.
 
-    Cada EMA se calcula exclusivamente con los resultados
-    elegibles anteriores a la jornada objetivo.
+    Solo usa partidos anteriores al corte. Con `reiniciar_por_temporada` se
+    calcula únicamente con la temporada en curso. Ejemplos: `home_points_ema_5`.
+
+    Args:
+        df: partidos de una o varias ligas.
+        spans, incluir_localia, reiniciar_por_temporada: si son None, se toman
+            de `config`.
+
+    Returns:
+        `df` original más las variables nuevas.
     """
 
     if spans is None:
@@ -955,39 +1084,24 @@ def calcular_fortalezas_equipo(
     prior_matches=5
 ):
     """
-    Calcula la fortaleza ofensiva y defensiva de un equipo
-    en relación con el promedio de la liga.
+    Calcula la fortaleza ofensiva y defensiva de un equipo frente a su liga.
 
-    La fortaleza ofensiva compara los goles marcados por el
-    equipo contra el promedio de goles de la liga.
+    - Ataque = goles marcados suavizados / promedio de goles de la liga.
+    - Defensa = promedio de goles recibidos de la liga / goles recibidos
+      suavizados del equipo (más alto = mejor defensa).
 
-    La fortaleza defensiva compara el promedio de goles
-    recibidos por la liga contra los recibidos por el equipo.
+    El suavizado agrega `prior_matches` partidos "promedio de liga" para
+    estabilizar muestras pequeñas.
 
-    Se utiliza smoothing para reducir valores extremos
-    cuando existen pocas observaciones.
+    Args:
+        historial_equipo: historial elegible del equipo.
+        historial_liga: historial elegible de todos los equipos de LA MISMA liga.
+        venue: None, "home" o "away" (filtra ambos historiales).
+        prior_matches: partidos equivalentes del suavizado.
 
-    Parameters
-    ----------
-    historial_equipo : pd.DataFrame
-        Historial elegible del equipo objetivo.
-
-    historial_liga : pd.DataFrame
-        Historial elegible de todos los equipos de la liga.
-
-    venue : str or None
-        None: considera todos los partidos.
-        home: considera únicamente partidos como local.
-        away: considera únicamente partidos como visitante.
-
-    prior_matches : int
-        Número equivalente de partidos utilizado para suavizar
-        las medias del equipo hacia el promedio de la liga.
-
-    Returns
-    -------
-    dict
-        Indicadores de fortaleza ofensiva y defensiva.
+    Returns:
+        dict con `attack_strength`, `defense_strength` y `matches_strength`
+        (NaN y 0 si no hay datos).
     """
 
     # --------------------------------------------------------
@@ -1116,34 +1230,20 @@ def crear_features_fortaleza(
     prior_matches=5
 ):
     """
-    Genera características de fortaleza ofensiva y defensiva
-    para los equipos local y visitante.
+    Genera fortaleza ofensiva y defensiva de local y visitante.
 
-    Cada partido utiliza exclusivamente información disponible
-    antes del inicio de su jornada.
+    Usa el historial elegible de la liga (incluye temporadas anteriores), sin
+    mezclar ligas. Variables: `{home|away}_attack_strength`,
+    `_defense_strength`, `_matches_strength` y, con localía, sus versiones
+    `_home` / `_away`.
 
-    Se generan:
-        - Fortaleza ofensiva general.
-        - Fortaleza defensiva general.
-        - Fortaleza ofensiva específica por localía.
-        - Fortaleza defensiva específica por localía.
+    Args:
+        df: partidos de una o varias ligas.
+        incluir_localia: si agrega las variantes por localía.
+        prior_matches: partidos equivalentes del suavizado.
 
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Dataset principal de partidos.
-
-    incluir_localia : bool
-        Si True, calcula indicadores específicos para partidos
-        como local y visitante.
-
-    prior_matches : int
-        Número de partidos equivalentes para smoothing.
-
-    Returns
-    -------
-    pd.DataFrame
-        Dataset original más las características de fortaleza.
+    Returns:
+        `df` original más las variables nuevas.
     """
 
     # --------------------------------------------------------
@@ -1269,11 +1369,20 @@ def crear_features_fortaleza(
 
 def preparar_partidos_h2h(df):
     """
-    Prepara los partidos para calcular características H2H.
+    Valida y normaliza el dataset para H2H y Elo.
 
-    La fecha de corte corresponde al primer día de la
-    jornada objetivo. Se excluye todo partido de ese día
-    y de fechas posteriores.
+    Igual que `preparar_dataset_features`: convierte tipos y agrega `_match_id`
+    (único en todo el consolidado) y `_fecha_corte`.
+
+    Args:
+        df: partidos de una o varias ligas.
+
+    Returns:
+        Copia con índice reiniciado y columnas auxiliares.
+
+    Raises:
+        ValueError: si faltan columnas o hay liga, temporada, jornada o fecha
+            nulas.
     """
 
     columnas = [
@@ -1324,17 +1433,8 @@ def preparar_partidos_h2h(df):
             "Hay registros sin liga, temporada, jornada o fecha."
         )
 
-    # Fecha de corte: medianoche del primer día de la jornada.
-    partidos["_fecha_corte"] = (
-        partidos["date"]
-        .dt.normalize()
-        .groupby([
-            partidos["league"],
-            partidos["season"],
-            partidos["matchday"]
-        ])
-        .transform("min")
-    )
+    # Fecha de corte: medianoche del primer día del bloque.
+    partidos["_fecha_corte"] = _calcular_fecha_corte(partidos)
 
     return partidos
 
@@ -1345,13 +1445,21 @@ def calcular_h2h_partido(
     last_n=5
 ):
     """
-    Calcula estadísticas H2H para un partido objetivo.
+    Calcula el historial directo entre local y visitante de un partido.
 
-    Considera enfrentamientos anteriores entre ambos equipos,
-    independientemente de quién haya jugado como local.
+    Toma los últimos `last_n` enfrentamientos de la misma liga, en cualquier
+    condición de localía y de cualquier temporada, con fecha anterior al corte.
+    Todo se expresa desde la perspectiva del local del partido objetivo.
 
-    Solo utiliza resultados disponibles antes de la fecha
-    de corte de la jornada objetivo.
+    Args:
+        partidos: salida de `preparar_partidos_h2h`.
+        partido: partido objetivo.
+        last_n: máximo de enfrentamientos considerados.
+
+    Returns:
+        dict con `h2h_matches`, promedios de puntos y goles, tasas de
+        victoria/empate/derrota y la perspectiva del visitante. NaN si no hay
+        enfrentamientos previos.
     """
 
     local = partido["home_team"]
@@ -1468,21 +1576,17 @@ def crear_features_h2h(
     last_n=5
 ):
     """
-    Genera características Head-to-Head para cada partido.
+    Genera variables de enfrentamientos directos (H2H) para cada partido.
 
-    Parámetros
-    ----------
-    df : pd.DataFrame
-        Dataset principal con la columna matchday.
+    Args:
+        df: partidos de una o varias ligas.
+        last_n: máximo de enfrentamientos previos (>= 1).
 
-    last_n : int
-        Número máximo de enfrentamientos directos anteriores
-        utilizados para calcular las estadísticas.
+    Returns:
+        `df` original más las variables `h2h_*`.
 
-    Returns
-    -------
-    pd.DataFrame
-        Dataset original más las características H2H.
+    Raises:
+        ValueError: si `last_n` < 1.
     """
 
     if last_n < 1:
@@ -1530,11 +1634,15 @@ def calcular_expectativa_elo(
     home_advantage=65
 ):
     """
-    Calcula la expectativa de resultado del equipo local
-    mediante la fórmula Elo.
+    Calcula la probabilidad esperada (puntos esperados) del local según Elo.
 
-    El resultado representa puntos esperados:
-    1 = victoria, 0.5 = empate, 0 = derrota.
+    Args:
+        rating_home: rating del local.
+        rating_away: rating del visitante.
+        home_advantage: puntos Elo extra por jugar en casa.
+
+    Returns:
+        Valor en [0, 1]: 1 = victoria local, 0.5 = empate, 0 = derrota.
     """
 
     diferencia = (
@@ -1559,16 +1667,19 @@ def actualizar_rating_elo(
     home_advantage=65
 ):
     """
-    Actualiza los ratings Elo de ambos equipos después
-    de un partido.
+    Actualiza los ratings Elo de ambos equipos tras un partido.
 
-    Resultado real:
-        Victoria local: 1
-        Empate: 0.5
-        Derrota local: 0
+    Resultado real del local: victoria 1, empate 0.5, derrota 0. La actualización
+    es de suma cero. Si falta algún gol, devuelve los ratings sin cambios.
 
-    La actualización es de suma cero:
-    los puntos ganados por un equipo son los perdidos por otro.
+    Args:
+        rating_home, rating_away: ratings previos.
+        goals_home, goals_away: goles del partido.
+        k_factor: magnitud máxima del ajuste.
+        home_advantage: ventaja de local en puntos Elo.
+
+    Returns:
+        Tupla (nuevo_rating_home, nuevo_rating_away).
     """
 
     if pd.isna(goals_home) or pd.isna(goals_away):
@@ -1610,17 +1721,26 @@ def calcular_ratings_elo_hasta_corte(
     season_regression=0.75
 ):
     """
-    Reconstruye los ratings Elo de los equipos utilizando
-    exclusivamente partidos anteriores a la fecha de corte.
+    Reconstruye los ratings Elo de UNA liga usando solo partidos previos al corte.
 
-    Los encuentros de un mismo día se procesan en bloque:
-    todos utilizan los ratings existentes al inicio de ese día.
+    - Solo se usan partidos de `league` con resultado y fecha < `fecha_corte`.
+    - Los partidos de un mismo día se actualizan en bloque, con los ratings
+      vigentes al inicio de ese día.
+    - Al cambiar de temporada, los ratings regresan hacia `initial_rating`
+      (factor `season_regression`). Esa regresión también se aplica cuando la
+      temporada objetivo aún no tiene partidos previos al corte (jornada 1).
+    - Equipos sin historial en esa liga parten de `initial_rating`.
 
-    Esto evita que el orden arbitrario de los registros
-    genere información artificial entre partidos simultáneos.
+    Args:
+        partidos: salida de `preparar_partidos_h2h`.
+        fecha_corte: fecha de corte del partido objetivo.
+        league: liga a reconstruir.
+        season_objetivo: temporada del partido objetivo.
+        initial_rating, k_factor, home_advantage, season_regression:
+            parámetros Elo.
 
-    La regresión hacia el rating inicial se aplica al comenzar
-    cada nueva temporada.
+    Returns:
+        dict {equipo: rating} vigente al corte.
     """
 
     historial = partidos[
@@ -1715,6 +1835,21 @@ def calcular_ratings_elo_hasta_corte(
                 + cambio
             )
 
+    # Si la temporada objetivo todavía no tiene partidos previos al corte
+    # (jornada 1), el cambio de temporada no se procesó dentro del bucle:
+    # se aplica aquí para que J1 use los mismos ratings regresados que J2+.
+    if temporada_actual is not None and season_objetivo > temporada_actual:
+
+        ratings = {
+            equipo: (
+                initial_rating
+                + season_regression * (
+                    rating - initial_rating
+                )
+            )
+            for equipo, rating in ratings.items()
+        }
+
     return ratings
 
 
@@ -1726,20 +1861,20 @@ def crear_features_elo(
     season_regression=0.75
 ):
     """
-    Genera variables Elo para cada partido.
+    Genera variables Elo para cada partido, calculadas por liga.
 
-    Variables:
-        home_elo_rating
-        away_elo_rating
-        elo_rating_difference
-        elo_home_expected_score
-        elo_away_expected_score
+    Variables: `home_elo_rating`, `away_elo_rating`, `elo_rating_difference`,
+    `elo_home_expected_score`, `elo_away_expected_score`. Los ratings se
+    reconstruyen con resultados anteriores al corte y se guardan en caché por
+    (liga, temporada, fecha de corte).
 
-    Los ratings se calculan utilizando exclusivamente
-    resultados anteriores al inicio de la jornada objetivo.
+    Args:
+        df: partidos de una o varias ligas.
+        initial_rating, k_factor, home_advantage, season_regression:
+            parámetros Elo.
 
-    Los ratings se conservan entre temporadas aplicando
-    regresión hacia el rating inicial.
+    Returns:
+        `df` original más las variables Elo.
     """
 
     partidos = preparar_partidos_h2h(df)
@@ -1755,7 +1890,7 @@ def crear_features_elo(
         clave = (
             partido["league"],
             partido["season"],
-            partido["matchday"]
+            partido["_fecha_corte"]
         )
 
         if clave not in cache_ratings:
@@ -1828,6 +1963,64 @@ def crear_features_elo(
 
 
 # ============================================================
+# 10B. CALENDARIO Y LIGA
+# ============================================================
+
+def crear_features_calendario(df):
+    """
+    Genera variables de calendario y de liga, conocidas antes del partido.
+
+    No usan resultados, solo la fecha programada y la liga del propio
+    partido, por lo que no pueden causar fuga de datos.
+
+    Variables:
+        day_of_week: día de la semana (0 = lunes ... 6 = domingo).
+        is_weekend: 1 si se juega sábado o domingo, 0 en otro caso.
+        month: mes del calendario (1-12).
+        league_<slug>: una columna 0/1 por liga de `config.LEAGUE_SLUGS`
+            (por ejemplo `league_la_liga`, `league_premier_league`).
+
+    Args:
+        df: partidos de una o varias ligas.
+
+    Returns:
+        `df` original más las variables nuevas.
+
+    Raises:
+        ValueError: si hay una liga ausente de `config.LEAGUE_SLUGS`.
+    """
+
+    resultado = preparar_dataset_features(df)
+
+    desconocidas = sorted(
+        set(resultado["league"].unique()) - set(config.LEAGUE_SLUGS)
+    )
+
+    if desconocidas:
+        raise ValueError(
+            f"Ligas sin alias en config.LEAGUE_SLUGS: {desconocidas}"
+        )
+
+    fecha = resultado["date"]
+
+    resultado["day_of_week"] = fecha.dt.dayofweek
+    resultado["is_weekend"] = (fecha.dt.dayofweek >= 5).astype(int)
+    resultado["month"] = fecha.dt.month
+
+    # Una columna por liga configurada, aunque no aparezca en los datos,
+    # para que el esquema sea estable al agregar ligas.
+    for liga, slug in config.LEAGUE_SLUGS.items():
+        resultado[f"league_{slug}"] = (
+            resultado["league"] == liga
+        ).astype(int)
+
+    return resultado.drop(
+        columns=["_match_id", "_fecha_corte"]
+    )
+
+
+
+# ============================================================
 # 11. ORQUESTADOR DE FEATURE ENGINEERING
 # ============================================================
 
@@ -1838,29 +2031,20 @@ def seleccionar_variables_grupo(
     variables=None
 ):
     """
-    Selecciona las variables que se incorporarán al dataset
-    final para un grupo específico.
+    Selecciona las columnas que un grupo aportará al dataset final.
 
-    Parameters
-    ----------
-    df_features : pd.DataFrame
-        Dataset generado por la función del grupo.
+    Args:
+        df_features: salida de la función del grupo.
+        columnas_originales: columnas del dataset de entrada (se excluyen).
+        nombre_grupo: nombre del grupo (para los mensajes de error).
+        variables: None = todas las generadas; lista = solo esas.
 
-    columnas_originales : list
-        Columnas que pertenecían al dataset original.
+    Returns:
+        DataFrame solo con las variables seleccionadas.
 
-    nombre_grupo : str
-        Nombre del grupo de características.
-
-    variables : list or None
-        Lista de columnas que se desean conservar.
-        None significa conservar todas.
-
-    Returns
-    -------
-    pd.DataFrame
-        Dataset que contiene exclusivamente las variables
-        seleccionadas del grupo.
+    Raises:
+        TypeError: si `variables` no es lista ni None.
+        ValueError: si alguna variable pedida no existe en el grupo.
     """
 
     # Identificar las columnas generadas por el grupo.
@@ -1906,30 +2090,25 @@ def generar_dataset_features(
     guardar=True
 ):
     """
-    Ejecuta los grupos de feature engineering habilitados
-    en config.FEATURES_CONFIG y genera el dataset final.
+    Ejecuta los grupos habilitados en `config.FEATURES_CONFIG` y arma el dataset final.
 
-    Si no se proporciona un DataFrame, lee el dataset desde
-    config.DATASET_PATH.
+    Cada grupo se calcula sobre el mismo `df` de entrada, por liga y sin fuga, y
+    sus columnas se agregan a las originales. El archivo de salida se SOBRESCRIBE
+    completo: los grupos deshabilitados no aparecerán en él.
 
-    Parameters
-    ----------
-    df : pd.DataFrame or None
-        Dataset de partidos. Si es None, se lee desde disco.
+    Args:
+        df: partidos; si es None se lee `ruta_entrada`.
+        ruta_entrada: por defecto `config.DATASET_PATH` (consolidado).
+        ruta_salida: por defecto `config.PROCESSED_FEATURES_DATASET_PATH`.
+        guardar: si es True, escribe el parquet de salida.
 
-    ruta_entrada : str or Path or None
-        Ruta del dataset de entrada.
+    Returns:
+        DataFrame original más las variables seleccionadas, mismo orden de filas.
 
-    ruta_salida : str or Path or None
-        Ruta donde se guardará el dataset final.
-
-    guardar : bool
-        Si True, guarda el dataset final en formato Parquet.
-
-    Returns
-    -------
-    pd.DataFrame
-        Dataset original más las características seleccionadas.
+    Raises:
+        FileNotFoundError: si no existe el dataset de entrada.
+        KeyError: si un grupo no está en `FEATURES_CONFIG`.
+        ValueError: si un grupo cambia el número de filas o duplica columnas.
     """
 
     # --------------------------------------------------------
@@ -2023,6 +2202,11 @@ def generar_dataset_features(
             "parametros": {
                 "last_n": config.PRIOR_MATCHES_FEATURES_H2H,
             },
+        },
+
+        "calendario": {
+            "funcion": crear_features_calendario,
+            "parametros": {},
         },
 
         "elo": {
