@@ -1,6 +1,8 @@
 """Selección auditada y promoción explícita a Model Registry.
 
 No modifica el Registry al inspeccionar candidatos ni sin --approve.
+Tras una promoción aprobada (y con el comando `backup`) se actualiza el respaldo
+en parquet (respaldo.py) que usa el tablero sin necesidad de mlflow.db.
 Todos los nombres, etiquetas y métricas se obtienen de los runs existentes
 y de config.py (experimento, modelo registrado, métrica y baseline).
 
@@ -24,6 +26,7 @@ from mlflow.exceptions import MlflowException
 from mlflow.tracking import MlflowClient
 
 from src import config
+from src.modeling import respaldo
 
 app = typer.Typer(help="Inspección y promoción controlada de candidatos LaLiga.")
 
@@ -336,6 +339,16 @@ def promote_cmd(
         _tracking_client(), run_id, reason, approve=approve, alias=alias, force=force
     )
     typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
+    if approve:
+        # El alias cambió: refrescar el respaldo que lee la app (no bloquea si falla).
+        respaldo.respaldar_sin_fallar()
+
+
+@app.command("backup")
+def backup_cmd():
+    """Exporta runs y modelos registrados a parquet (respaldo para Streamlit Cloud)."""
+    meta = respaldo.exportar_respaldo()
+    typer.echo(json.dumps(meta, indent=2, ensure_ascii=False))
 
 
 @app.command("status")

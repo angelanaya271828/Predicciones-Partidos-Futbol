@@ -1,16 +1,28 @@
-
 """
 Configuración general del proyecto.
 
 Centraliza rutas, parámetros de extracción y variables
 de entorno utilizadas en el proyecto.
+
+Estructura de datos crudos (data/raw):
+
+    data/raw/
+    ├── la_liga/
+    │   ├── la_liga_historico.parquet
+    │   ├── la_liga_incremental_staging.parquet   (temporal)
+    │   └── backups/
+    ├── premier_league/
+    │   ├── premier_league_historico.parquet
+    │   ├── premier_league_incremental_staging.parquet   (temporal)
+    │   └── backups/
+    └── consolidado/
+        ├── ligas_historico.parquet               (todas las ligas)
+        └── backups/
 """
 
 import os
 from pathlib import Path
-
 from dotenv import load_dotenv
-
 
 # ============================================================
 # 1. PROJECT PATHS
@@ -38,7 +50,8 @@ MODELS_DIR = PROJECT_ROOT / "models"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 NOTEBOOKS_DIR = PROJECT_ROOT / "notebooks"
 
-BACKUP_DIR = RAW_DATA_DIR / "backups"
+# Carpeta del consolidado multiliga (los backups viven en consolidado/backups)
+CONSOLIDATED_DIR = RAW_DATA_DIR / "consolidado"
 
 # ============================================================
 # 3. PROJECT CONFIGURATION
@@ -55,19 +68,37 @@ VERBOSE_EXTRACTION = False
 # Modo predeterminado: historico / incremental
 DATASET_MODE = "incremental"
 
-# Ligas
-LEAGUES = ["ESP-La Liga"]
+# Ligas activas en el proyecto (nombres tal como los usa soccerdata)
+LEAGUES = ["ESP-La Liga", "ENG-Premier League"]
 
-# Temporadas para carga histórica
-SEASONS = tuple(range(2016, 2027))
+# Alias cortos de cada liga (solo para usarlos en la línea de comandos
+LEAGUE_SLUGS = {
+    "ESP-La Liga": "la_liga",
+    "ENG-Premier League": "premier_league",
+}
+
+# Rutas de cada liga, construidas a partir de LEAGUE_SLUGS:
+# Los backups se guardan en la carpeta "backups" junto a cada archivo.
+# Para agregar una liga nueva: añádela a LEAGUES, LEAGUE_SLUGS y a
+# LEAGUE_CODES de dataset.py; las rutas se generan solas.
+LEAGUE_PATHS = {
+    liga: {
+        "historico": RAW_DATA_DIR / slug / f"{slug}_historico.parquet",
+        "staging": RAW_DATA_DIR / slug / f"{slug}_incremental_staging.parquet",
+    }
+    for liga, slug in LEAGUE_SLUGS.items()
+}
+
+# Temporadas para carga histórica (año de inicio de la temporada)
+SEASONS = tuple(range(2015, 2027))
 
 # Rango de fechas (None = sin límite)
 DATASET_START_DATE = None
 DATASET_END_DATE = None
 
-# Archivo de almacenamiento
-DATASET_PATH = RAW_DATA_DIR / "la_liga_historico.parquet"
-DATASET_STAGING_PATH = RAW_DATA_DIR / "la_liga_incremental_staging.parquet"
+# Consolidado final con TODAS las ligas (lo consumen features y modelado)
+DATASET_PATH = CONSOLIDATED_DIR / "ligas_historico.parquet"
+
 
 # ============================================================
 # 5. CALENDAR CONFIGURATION
@@ -168,21 +199,28 @@ FEATURES_CONFIG = {
         "enabled": True,
         "variables": None,
     },
+
+    # Calendario y liga: day_of_week, is_weekend, month y league_<slug>.
+    # Se conocen antes del partido (no usan resultados).
+    "calendario": {
+        "enabled": True,
+        "variables": None,
+    },
 }
 
 # ============================================================
 # 8. FEATURE ENGINEERING: OUTPUT
 # ============================================================
 
-# Dataset final con las variables seleccionadas.
-PROCESSED_FEATURES_DATASET_PATH = PROCESSED_DATA_DIR / "la_liga_historico_features.parquet"
+# Dataset final con las variables seleccionadas (todas las ligas).
+PROCESSED_FEATURES_DATASET_PATH = PROCESSED_DATA_DIR / "ligas_historico_features.parquet"
 
 # ============================================================
 # 9. MODELADO Y MLFLOW
 # ============================================================
 
 # --- Esquema de validación (temporadas = año de inicio) ---
-PRIMERA_TEMPORADA_MODELO = 2017   # 2016 se excluye (arranque en frío)
+PRIMERA_TEMPORADA_MODELO = 2016   # 2015 se excluye (arranque en frío)
 TEMPORADA_TEST = 2025             # última temporada completa
 TEMPORADA_FUTURO = 2026           # en curso: fuera del modelo por ahora
 MIN_TEMPORADAS_TRAIN = 4          # primer fold walk-forward valida en 2021
@@ -223,6 +261,19 @@ XGB_PARAMS_POR_DEFECTO = {
     "reg_lambda": 10.0,
 }
 
+# --- Regresión logística (multinomial, con imputación y estandarización) ---
+LOGIT_MODEL_NAME = "logit"                    # nombre del modelo en runs y parámetros
+LOGIT_MODEL_FAMILY = "logistic_regression"    # etiqueta model_family de los runs
+LOGIT_MAX_ITER = 2000
+# C = inverso de la regularización L2 (más chico = más regularizado).
+LOGIT_PARAM_GRID = {
+    "C": [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0],
+}
+LOGIT_OPTUNA_SPACE = {
+    "C": {"type": "float", "low": 1e-3, "high": 10.0, "log": True},
+}
+LOGIT_PARAMS_POR_DEFECTO = {"C": 0.05}
+
 # --- MLflow: nombres (único lugar donde se definen) ---
 EXPERIMENT_NAME = "laliga-modelado"          # experimento en MLflow
 REGISTERED_MODEL_NAME = "laliga-xgboost"     # nombre en el Model Registry
@@ -236,10 +287,19 @@ SELECTION_DIRECTION = "min"                  # "min" o "max"
 
 # --- MLflow: almacenamiento ---
 # SQLite relativo a la raíz del proyecto (ejecuta siempre desde la raíz).
-MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
+MLFLOW_DB_PATH = PROJECT_ROOT / "mlflow.db"
+MLFLOW_TRACKING_URI = os.getenv(
+    "MLFLOW_TRACKING_URI", f"sqlite:///{MLFLOW_DB_PATH.as_posix()}"
+)
 MLFLOW_ARTIFACTS_DIR = PROJECT_ROOT / "mlartifacts"
 MODELING_OUTPUT_DIR = REPORTS_DIR / "modelado"
 
 # Mejora mínima (en la métrica de selección) para promover un modelo:
 # frente al baseline de referencia y frente al champion vigente.
 MIN_IMPROVEMENT_METRICA = 0.003
+
+
+# Respaldo de MLflow en parquet (se versiona en git; lo lee la app en Streamlit Cloud
+# en lugar de mlflow.db). Se regenera tras entrenar/promover y con
+# `python -m src.modeling.respaldo`.
+MLFLOW_RESPALDO_DIR = PROJECT_ROOT / "respaldo_mlflow"

@@ -26,7 +26,8 @@ import pandas as pd
 from src import config
 from src.modeling.validation import calcular_sha256
 
-PYFUNC_PATH = Path(__file__).with_name("pyfunc_model.py")
+PYFUNC_PATH = Path(__file__).with_name("pyfunc_model.py")                  # XGBoost
+PYFUNC_SKLEARN_PATH = Path(__file__).with_name("pyfunc_sklearn.py")        # regresión logística
 COLUMNAS_PROBA = ["prob_local", "prob_empate", "prob_visitante"]
 
 # Archivos generados que no cuentan como "cambios sin commit".
@@ -297,21 +298,39 @@ class RegistroExperimentos:
         proba = pd.DataFrame(result.estimator.predict_proba(example), columns=COLUMNAS_PROBA)
         signature = infer_signature(example, proba)
 
+        import xgboost as xgb
+
+        es_xgb = isinstance(result.estimator, xgb.XGBClassifier)
+
         requisitos = [
             f"mlflow=={version('mlflow')}",
-            f"xgboost=={version('xgboost')}",
             f"pandas=={version('pandas')}",
             f"numpy=={version('numpy')}",
         ]
+        if es_xgb:
+            requisitos.insert(1, f"xgboost=={version('xgboost')}")
+        else:
+            requisitos += [
+                f"scikit-learn=={version('scikit-learn')}",
+                f"joblib=={version('joblib')}",
+            ]
 
         with tempfile.TemporaryDirectory() as tmp:
-            xgb_path = Path(tmp) / "xgb_model.json"
-            result.estimator.save_model(xgb_path)
+            if es_xgb:
+                ruta_modelo = Path(tmp) / "xgb_model.json"
+                result.estimator.save_model(ruta_modelo)
+                python_model, artefactos = PYFUNC_PATH, {"xgb_model": str(ruta_modelo)}
+            else:
+                import joblib
+
+                ruta_modelo = Path(tmp) / "sklearn_model.joblib"
+                joblib.dump(result.estimator, ruta_modelo)
+                python_model, artefactos = PYFUNC_SKLEARN_PATH, {"sklearn_model": str(ruta_modelo)}
 
             info = mlflow.pyfunc.log_model(
                 name="model",
-                python_model=str(PYFUNC_PATH),
-                artifacts={"xgb_model": str(xgb_path)},
+                python_model=str(python_model),
+                artifacts=artefactos,
                 signature=signature,
                 input_example=example,
                 pip_requirements=requisitos,
@@ -473,10 +492,11 @@ class RegistroExperimentos:
                 if es_mejor:
                     best = (value, summary)
 
-                arboles = summary["parameters"].get("n_estimators", "?")
+                n_arboles = summary["parameters"].get("n_estimators")
+                detalle = f" ({n_arboles} árboles)" if n_arboles is not None else ""
                 print(
-                    f"     -> {metric.removeprefix('validation_')} {value:.4f} "
-                    f"({arboles} árboles){'  * mejor hasta ahora' if es_mejor else ''}",
+                    f"     -> {metric.removeprefix('validation_')} {value:.4f}"
+                    f"{detalle}{'  * mejor hasta ahora' if es_mejor else ''}",
                     flush=True,
                 )
 
