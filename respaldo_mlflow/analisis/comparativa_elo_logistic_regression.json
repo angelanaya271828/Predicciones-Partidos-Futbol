@@ -1,0 +1,9 @@
+{
+  "model_family": "logistic_regression",
+  "registered_model": "futbol-logit",
+  "run_id": "129a29bdbac54cf79bc391f9409e2bcd",
+  "n_partidos": 760,
+  "prob_local_modelo_mean": 0.43314226583437476,
+  "prob_empate_modelo_mean": 0.25646016814433775,
+  "prob_visitante_modelo_mean": 0.31039756602128754
+}

@@ -189,9 +189,11 @@ def entrenar_candidato(params: dict, ctx: ContextoModelado, output_dir: Path) ->
     # ---- Artefactos ----
     artefactos = _guardar_validacion(wf, output_dir)
 
-    importancia = pd.Series(
-        modelo.get_booster().get_score(importance_type="gain"), name="gain"
-    ).sort_values(ascending=False)
+    importancia = (
+        pd.Series(modelo.get_booster().get_score(importance_type="gain"), name="gain")
+        .reindex(ctx.columnas, fill_value=0.0)
+        .sort_values(ascending=False)
+    )
     importancia_path = output_dir / "importancia_variables.csv"
     importancia.rename_axis("variable").reset_index().to_csv(importancia_path, index=False)
 

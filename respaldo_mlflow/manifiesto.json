@@ -1,19 +1,26 @@
 {
-  "version_formato": 1,
-  "exportado_en": "2026-12-22T03:09:45+00:00",
+  "version_formato": 2,
+  "exportado_en": "2026-12-30T20:35:28+00:00",
   "backend": "sqlite",
   "mlflow_version": "3.18.1",
-  "experimento": "laliga-modelado",
-  "modelo_registrado": "laliga-xgboost",
-  "n_runs": 126,
-  "n_runs_por_categoria": {
-    "trial": 118,
-    "baseline": 4,
-    "suite_baselines": 2,
-    "busqueda": 2
+  "experimento": "futbol-modelado",
+  "modelo_registrado": {
+    "xgboost": "futbol-xgboost",
+    "logistic_regression": "futbol-logit"
   },
-  "n_versiones_modelo": 0,
-  "version_champion": null,
+  "n_runs": 87,
+  "n_runs_por_categoria": {
+    "trial": 80,
+    "candidato": 2,
+    "busqueda": 2,
+    "baseline": 2,
+    "suite_baselines": 1
+  },
+  "n_versiones_modelo": 2,
+  "versiones_champion": {
+    "futbol-xgboost": 1,
+    "futbol-logit": 1
+  },
   "seleccion": {
     "metrica": "validation_log_loss",
     "direccion": "min",

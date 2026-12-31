@@ -1,0 +1,49 @@
+{
+  "model_family": "logistic_regression",
+  "registered_model": "futbol-logit",
+  "run_id": "129a29bdbac54cf79bc391f9409e2bcd",
+  "season": 2025,
+  "labels": [
+    "Local",
+    "Empate",
+    "Visitante"
+  ],
+  "counts": [
+    [
+      275,
+      4,
+      69
+    ],
+    [
+      118,
+      4,
+      75
+    ],
+    [
+      108,
+      4,
+      103
+    ]
+  ],
+  "normalized_row": [
+    [
+      79.02,
+      1.15,
+      19.83
+    ],
+    [
+      59.9,
+      2.03,
+      38.07
+    ],
+    [
+      50.23,
+      1.86,
+      47.91
+    ]
+  ],
+  "n_evaluados": 760,
+  "n_aciertos": 382,
+  "n_fallos": 378,
+  "accuracy": 0.5026315789473684
+}

@@ -55,8 +55,22 @@ COLUMNA_TARGET = _cfg("COLUMNA_TARGET", "FTR")
 # MLflow y respaldo en parquet (pestaña "Comparador de modelos")
 MLFLOW_DB_PATH = Path(_cfg("MLFLOW_DB_PATH", RAIZ / "mlflow.db"))
 MLFLOW_TRACKING_URI = _cfg("MLFLOW_TRACKING_URI", f"sqlite:///{MLFLOW_DB_PATH.as_posix()}")
-EXPERIMENT_NAME = _cfg("EXPERIMENT_NAME", "laliga-modelado")
-REGISTERED_MODEL_NAME = _cfg("REGISTERED_MODEL_NAME", "laliga-xgboost")
+EXPERIMENT_NAME = _cfg("EXPERIMENT_NAME", "futbol-modelado")
+REGISTERED_MODEL_NAME = _cfg("REGISTERED_MODEL_NAME", "futbol-xgboost")
+MODELOS_REGISTRADOS = _cfg(
+    "MODELOS_REGISTRADOS",
+    {
+        "xgboost": REGISTERED_MODEL_NAME,
+        "logistic_regression": "futbol-logit",
+    },
+)
+MODEL_FAMILY_LABELS = _cfg(
+    "MODEL_FAMILY_LABELS",
+    {
+        "xgboost": "XGBoost",
+        "logistic_regression": "Regresión logística",
+    },
+)
 RESPALDO_DIR = Path(_cfg("MLFLOW_RESPALDO_DIR", RAIZ / "respaldo_mlflow"))
 SELECCION = {
     "metrica": _cfg("SELECTION_METRIC", "validation_log_loss"),
@@ -114,6 +128,7 @@ def ligas_disponibles(df: pd.DataFrame) -> list[str]:
     ligas = [l for l in df[COL_LIGA].dropna().unique()]
     return sorted(ligas, key=lambda l: (orden.index(l) if l in orden else len(orden), str(l)))
 
+
 st.set_page_config(page_title="Predicción de fútbol · tablero", page_icon="⚽", layout="wide")
 
 st.markdown(
@@ -153,17 +168,14 @@ def modo_logos_actual() -> str:
 
 
 def catalogo_logos(modo: str | None = None) -> dict:
-    """Catálogo de logos del modo pedido (por defecto, el actual).
-
-    Estructura esperada: {liga: {"nombre_liga": ..., "equipos": {equipo: Path}}}
-    """
+    """Catálogo de logos del modo pedido (por defecto, el actual)."""
     if cfg_logos is None:
         return {}
     modo = modo or modo_logos_actual()
     cat = getattr(cfg_logos, _CATALOGO_POR_MODO.get(modo, ""), None)
     if isinstance(cat, dict):
         return cat
-    for nombre in ("LOGOS_ACTIVOS", "LOGOS"):   # config_logos.py antiguo: un solo catálogo
+    for nombre in ("LOGOS_ACTIVOS", "LOGOS"):
         cat = getattr(cfg_logos, nombre, None)
         if isinstance(cat, dict):
             return cat
@@ -235,9 +247,8 @@ def cargar_dataset() -> pd.DataFrame | None:
         archivos = sorted(PROCESSED_DIR.glob("*.parquet"), key=lambda p: p.stat().st_mtime)
         if not archivos:
             return None
-        df = pd.read_parquet(archivos[-1])  # el más reciente
+        df = pd.read_parquet(archivos[-1])
 
-    # Tipos de las columnas de bloque (si existen)
     for c in (COL_FECHA, COL_INI, COL_FIN):
         if c in df.columns:
             df[c] = pd.to_datetime(df[c], errors="coerce")
@@ -257,12 +268,12 @@ def mlflow_local_disponible() -> bool:
 
 
 @st.cache_data(ttl=60, show_spinner="Consultando MLflow…")
-def cargar_mlflow_en_vivo(uri: str, experimento: str, modelo: str) -> dict | None:
+def cargar_mlflow_en_vivo(uri: str, experimento: str, modelos: dict | str) -> dict | None:
     """Tablas leídas directamente de MLflow (solo en local, con mlflow.db)."""
     if _respaldo is None or not mlflow_local_disponible():
         return None
     try:
-        return _respaldo.construir_tablas(uri, experimento, modelo, SELECCION)
+        return _respaldo.construir_tablas(uri, experimento, modelos, SELECCION)
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
@@ -303,11 +314,6 @@ def calidad_datos(df: pd.DataFrame) -> int:
 # BLOQUES (JORNADAS Y PARTIDOS REPROGRAMADOS)
 # ==========================================
 def bloques_temporada(df_t: pd.DataFrame) -> pd.DataFrame:
-    """Un renglón por bloque de la temporada, en orden cronológico.
-
-    bloque_id sólo es único dentro de liga/temporada, por eso df_t debe venir
-    ya filtrado por ambas.
-    """
     b = (
         df_t.groupby(COL_BLOQUE)
         .agg(
@@ -329,7 +335,6 @@ def bloques_temporada(df_t: pd.DataFrame) -> pd.DataFrame:
 
 
 def resumen_resultados(df_j: pd.DataFrame, con_reprogramado: bool) -> pd.DataFrame:
-    """Fecha, equipos, marcador y si el partido fue reprogramado."""
     res = df_j.sort_values(COL_FECHA) if COL_FECHA in df_j.columns else df_j
     jugado = res[COL_FTHG].notna() & res[COL_FTAG].notna()
 
@@ -356,7 +361,6 @@ def resumen_resultados(df_j: pd.DataFrame, con_reprogramado: bool) -> pd.DataFra
 # ==========================================
 def tabla_posiciones(df: pd.DataFrame) -> pd.DataFrame:
     jugados = df.dropna(subset=[COL_FTR, COL_FTHG, COL_FTAG])
-    # Orden cronológico real (la forma reciente no debe depender de matchday)
     col_orden = COL_FECHA if COL_FECHA in jugados.columns else COL_JORNADA
     local = pd.DataFrame({
         "Equipo": jugados[COL_HOME], "Orden": jugados[col_orden],
@@ -389,7 +393,6 @@ def tabla_posiciones(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def comparativo_ligas(df: pd.DataFrame) -> pd.DataFrame:
-    """Una fila por liga: partidos jugados, goles por partido y % de cada resultado."""
     jugados = df.dropna(subset=[COL_FTR, COL_FTHG, COL_FTAG])
     filas = []
     for liga in ligas_disponibles(jugados):
@@ -433,7 +436,8 @@ if df_data is not None:
 st.sidebar.title("⚽ Predicción de fútbol")
 seccion = st.sidebar.radio(
     "Navegación",
-    ["🔍 Análisis de encuentro", "📊 Resumen del torneo", "🤖 Comparador de modelos"],
+    ["🔍 Análisis de encuentro", "📊 Resumen del torneo", "🤖 Comparador de modelos",
+     "🔮 Predicciones de partidos"],
 )
 
 st.sidebar.radio(
@@ -459,15 +463,14 @@ with st.sidebar.expander("Estado", expanded=False):
         if COL_LIGA in df_data.columns:
             st.caption("Ligas en el dataset: " + ", ".join(nombre_liga(l) for l in ligas_disponibles(df_data)))
 
-# ---- filtro por liga ----
-df_todas = df_data          # dataset completo (para el comparativo entre ligas)
+df_todas = df_data
 SUFIJO_LIGA = ""
 if df_data is not None and COL_LIGA in df_data.columns:
     ligas = ligas_disponibles(df_data)
     if len(ligas) > 1:
         liga_sel = st.sidebar.selectbox(
             "Liga", ligas, format_func=nombre_liga, key="filtro_liga",
-            help="Filtra el análisis de encuentro y el resumen del torneo. "
+            help="Filtra el análisis, el resumen del torneo y las predicciones. "
                  "El comparador de modelos usa todas las ligas.",
         )
         df_data = df_data[df_data[COL_LIGA] == liga_sel]
@@ -578,7 +581,6 @@ if seccion == "🔍 Análisis de encuentro":
         cols = [c for c in fila.index if buscar.lower() in c.lower()]
         st.dataframe(tabla_features(fila, cols), width="stretch", hide_index=True, height=420)
 
-    # ---- resumen de resultados de la jornada / bloque ----
     st.subheader(f"🗓️ Resultados · {titulo_bloque}")
     st.dataframe(
         resumen_resultados(df_j, con_reprogramado=HAS_BLOQUES),
@@ -603,8 +605,6 @@ elif seccion == "📊 Resumen del torneo":
     max_j = int(df_t[COL_JOR_OF].dropna().max()) if HAS_BLOQUES and df_t[COL_JOR_OF].notna().any() else 0
 
     if max_j >= 1:
-        # Jornadas inferidas: el corte es la fecha de fin del bloque. En la última
-        # jornada se incluyen todos los partidos (reprogramados y jornada en curso).
         corte = c2.slider("Acumulado hasta la jornada", 1, max_j, max_j) if max_j > 1 else 1
         if corte == max_j:
             df_corte = df_t
@@ -667,7 +667,7 @@ elif seccion == "📊 Resumen del torneo":
 # ==========================================
 # SECCIÓN 3: COMPARADOR DE MODELOS (MLflow + respaldo en parquet)
 # ==========================================
-else:
+elif seccion == "🤖 Comparador de modelos":
     st.title("🤖 Comparador de modelos (MLflow)")
 
     CATEGORIAS_UI = {
@@ -680,12 +680,11 @@ else:
     }
     HIPERPARAMETROS = (
         "learning_rate", "n_estimators", "max_depth", "min_child_weight",
-        "subsample", "colsample_bytree", "reg_lambda",   # XGBoost
-        "C", "max_iter",                                   # regresión logística
+        "subsample", "colsample_bytree", "reg_lambda",
+        "C", "max_iter",
     )
 
     def se_minimiza(metrica: str, sel: dict) -> bool:
-        """La métrica de selección usa su dirección; el resto, una heurística por nombre."""
         if metrica == sel["metrica"]:
             return sel["direccion"] == "min"
         return any(k in metrica for k in ("loss", "brier", "rps", "error", "ece", "mae", "rmse"))
@@ -700,7 +699,6 @@ else:
         return str(v)
 
     def a_numerico(df: pd.DataFrame, columnas: list[str]) -> pd.DataFrame:
-        """Los params de MLflow son texto: pasa a número las columnas 100 % numéricas."""
         out = df.copy()
         for c in columnas:
             conv = pd.to_numeric(out[c], errors="coerce")
@@ -714,7 +712,6 @@ else:
     def cols_con(df: pd.DataFrame, prefijo: str) -> list[str]:
         return [c for c in df.columns if c.startswith(prefijo)]
 
-    # ---------- fuentes de datos ----------
     if _respaldo is None:
         st.error(
             "No se pudo importar `src.modeling.respaldo`. Verifica que exista "
@@ -722,7 +719,7 @@ else:
         )
         st.stop()
 
-    en_vivo = cargar_mlflow_en_vivo(MLFLOW_TRACKING_URI, EXPERIMENT_NAME, REGISTERED_MODEL_NAME)
+    en_vivo = cargar_mlflow_en_vivo(MLFLOW_TRACKING_URI, EXPERIMENT_NAME, MODELOS_REGISTRADOS)
     error_vivo = None
     if en_vivo is not None and "error" in en_vivo:
         error_vivo, en_vivo = en_vivo["error"], None
@@ -767,13 +764,14 @@ else:
     datos = fuentes[nombre_fuente]
 
     runs, folds, modelos, meta = datos["runs"], datos["folds"], datos["modelos"], datos["meta"]
+    analisis_por_fam = datos.get("analisis") or {}
     sel = {**SELECCION, **(meta.get("seleccion") or {})}
     metrica_sel = f"metrics.{sel['metrica']}"
     metrica_test = f"metrics.{sel['metrica'].replace('validation_', 'test_')}"
 
     st.caption(
-        f"Experimento `{meta.get('experimento', EXPERIMENT_NAME)}` · modelo registrado "
-        f"`{meta.get('modelo_registrado', REGISTERED_MODEL_NAME)}` · "
+        f"Experimento `{meta.get('experimento', EXPERIMENT_NAME)}` · modelos registrados "
+        f"`{', '.join(MODELOS_REGISTRADOS.values())}` · "
         f"{meta.get('n_runs', len(runs))} runs · {meta.get('n_versiones_modelo', len(modelos))} versiones · "
         + ("datos en vivo" if nombre_fuente.startswith("🟢") else f"respaldo exportado el {meta.get('exportado_en', 'fecha desconocida')}")
         + f" · selección: `{sel['metrica']}` ({'menor' if sel['direccion'] == 'min' else 'mayor'} es mejor; el test es solo reporte)"
@@ -785,8 +783,8 @@ else:
         st.info("El experimento no tiene runs todavía.")
         st.stop()
 
-    t_res, t_runs, t_mod, t_det = st.tabs(
-        ["🏁 Resumen", "🧪 Runs", "📦 Modelos registrados", "🔎 Detalle de run"]
+    t_res, t_runs, t_mod, t_det, t_ana = st.tabs(
+        ["🏁 Resumen", "🧪 Runs", "📦 Modelos registrados", "🔎 Detalle de run", "📈 Análisis"]
     )
 
     # ---------- RESUMEN ----------
@@ -808,7 +806,6 @@ else:
             filas = []
             for _, b in baselines.iterrows():
                 filas.append(("Baseline · " + str(b["tag.model_family"]), b))
-            # Un renglón por familia de modelo (xgboost, logistic_regression, ...)
             col_fam = "tag.model_family"
             en_modelos = validos["categoria"].isin(["trial", "candidato"])
             familias_modelo = (
@@ -838,7 +835,7 @@ else:
                 valor_ch = ch.get(metrica_sel, ch.get("valor_seleccion"))
                 k1.metric(f"🏆 Champion · v{int(ch['version'])}", fmt(valor_ch),
                           help=f"{sel['metrica']} del modelo con alias champion. "
-                               f"Familia: {fmt(ch.get('tag.model_family'))}")
+                               f"Familia: {fmt(ch.get('model_family') or ch.get('tag.model_family'))}")
             else:
                 k1.metric("🏆 Champion", "sin asignar")
                 valor_ch = None
@@ -871,8 +868,10 @@ else:
 
             st.subheader("Runs por categoría")
             conteo = runs["categoria"].value_counts().rename(index=CATEGORIAS_UI)
-            st.dataframe(conteo.rename("Runs").reset_index().rename(columns={"categoria": "Categoría"}),
-                         width="stretch", hide_index=True)
+            st.dataframe(
+                conteo.rename("Runs").reset_index().rename(columns={"categoria": "Categoría"}),
+                width="stretch", hide_index=True,
+            )
 
     # ---------- RUNS ----------
     with t_runs:
@@ -944,25 +943,28 @@ else:
                 "`python -m src.modeling.registry promote --approve`."
             )
         else:
-            nombre_reg = meta.get("modelo_registrado", REGISTERED_MODEL_NAME)
-            champion = modelos[modelos["aliases"].map(lambda a: tiene_alias(a, "champion"))]
+            familias_reg = sorted(modelos["model_family"].dropna().unique()) if "model_family" in modelos.columns else []
+            fam_mod = st.selectbox("Filtrar por familia", ["Todas"] + familias_reg, key="filtro_fam_mod")
+            vista_m = modelos if fam_mod == "Todas" else modelos[modelos["model_family"] == fam_mod]
+
+            champion = vista_m[vista_m["aliases"].map(lambda a: tiene_alias(a, "champion"))]
             if not champion.empty:
                 ch = champion.iloc[0]
                 st.success(
-                    f"🏆 Champion: **v{int(ch['version'])}** · {sel['metrica']} = "
-                    f"{fmt(ch.get(metrica_sel, ch.get('valor_seleccion')))}"
+                    f"🏆 Champion ({ch.get('name', REGISTERED_MODEL_NAME)}): **v{int(ch['version'])}** · "
+                    f"{sel['metrica']} = {fmt(ch.get(metrica_sel, ch.get('valor_seleccion')))}"
                 )
-                st.caption(f"Carga en código: `models:/{nombre_reg}@champion`")
+                st.caption(f"Carga en código: `models:/{ch.get('name', REGISTERED_MODEL_NAME)}@champion`")
             else:
-                st.warning("Ninguna versión tiene el alias `champion`.")
+                st.warning("Ninguna versión filtrada tiene el alias `champion`.")
 
-            cols_m = [c for c in modelos.columns if c.startswith("metrics.") and
+            cols_m = [c for c in vista_m.columns if c.startswith("metrics.") and
                       (c.startswith("metrics.validation_") or c.startswith("metrics.test_"))]
             base = [c for c in (
-                "version", "aliases", "valor_seleccion", "tag.data_version", "tag.git_commit",
-                "tag.git_worktree_dirty", "creation_time", "run_id",
-            ) if c in modelos.columns]
-            tabla_m = modelos[base + cols_m].rename(columns=lambda c: (
+                "name", "model_family", "version", "aliases", "valor_seleccion", "tag.data_version",
+                "tag.git_commit", "tag.git_worktree_dirty", "creation_time", "run_id",
+            ) if c in vista_m.columns]
+            tabla_m = vista_m[base + cols_m].rename(columns=lambda c: (
                 c.removeprefix("metrics.").replace("tag.", "").replace("valor_seleccion", "valor_seleccion (validación)")
             ))
             if "git_commit" in tabla_m.columns:
@@ -970,11 +972,11 @@ else:
             st.dataframe(tabla_m, width="stretch", hide_index=True)
 
             st.subheader("Justificación y trazabilidad por versión")
-            for _, v in modelos.iterrows():
-                etiqueta = f"v{int(v['version'])}" + (f" · {v['aliases']}" if v["aliases"] else "")
+            for _, v in vista_m.iterrows():
+                etiqueta = f"{v.get('name', '')} · v{int(v['version'])}" + (f" · {v['aliases']}" if v["aliases"] else "")
                 with st.expander(etiqueta):
                     st.write(v.get("description") or "Sin descripción.")
-                    tags_v = {c.removeprefix("tag."): v[c] for c in cols_con(modelos, "tag.") if pd.notna(v[c])}
+                    tags_v = {c.removeprefix("tag."): v[c] for c in cols_con(vista_m, "tag.") if pd.notna(v[c])}
                     if tags_v:
                         st.dataframe(
                             pd.DataFrame({"Etiqueta": list(tags_v), "Valor": [str(x) for x in tags_v.values()]}),
@@ -985,6 +987,7 @@ else:
     with t_det:
         orden = runs.sort_values("start_time", ascending=False)
         ids = orden["run_id"].tolist()
+
         def etiqueta_run(r) -> str:
             partes = [CATEGORIAS_UI.get(r.categoria, r.categoria), str(r.run_name)]
             alias = getattr(r, "registry_aliases", "")
@@ -1008,20 +1011,26 @@ else:
         with izq:
             st.subheader("Métricas")
             if met:
-                st.dataframe(pd.DataFrame({"Métrica": list(met), "Valor": [fmt(v) for v in met.values()]}),
-                             width="stretch", hide_index=True)
+                st.dataframe(
+                    pd.DataFrame({"Métrica": list(met), "Valor": [fmt(v) for v in met.values()]}),
+                    width="stretch", hide_index=True,
+                )
             else:
                 st.info("Sin métricas.")
         with der:
             st.subheader("Etiquetas")
             tg = {c.removeprefix("tag."): r[c] for c in cols_con(runs, "tag.") if pd.notna(r[c])}
-            st.dataframe(pd.DataFrame({"Etiqueta": list(tg), "Valor": [str(v) for v in tg.values()]}),
-                         width="stretch", hide_index=True)
+            st.dataframe(
+                pd.DataFrame({"Etiqueta": list(tg), "Valor": [str(v) for v in tg.values()]}),
+                width="stretch", hide_index=True,
+            )
 
         with st.expander("Parámetros", expanded=r["categoria"] in ("trial", "candidato")):
             par = {c.removeprefix("params."): r[c] for c in cols_con(runs, "params.") if pd.notna(r[c])}
-            st.dataframe(pd.DataFrame({"Parámetro": list(par), "Valor": [str(v) for v in par.values()]}),
-                         width="stretch", hide_index=True)
+            st.dataframe(
+                pd.DataFrame({"Parámetro": list(par), "Valor": [str(v) for v in par.values()]}),
+                width="stretch", hide_index=True,
+            )
 
         f_run = folds[folds["run_id"] == rid] if not folds.empty else folds
         if not f_run.empty:
@@ -1038,7 +1047,11 @@ else:
                 if metrica_sel in hijos.columns:
                     hijos = hijos.sort_values(metrica_sel, ascending=sel["direccion"] == "min")
                 cols_h = [f"params.{h}" for h in HIPERPARAMETROS if f"params.{h}" in hijos.columns]
-                mostrar = hijos[["run_name", "tag.model_family"] + [c for c in (metrica_sel, metrica_test) if c in hijos.columns] + cols_h]
+                mostrar = hijos[
+                    ["run_name", "tag.model_family"]
+                    + [c for c in (metrica_sel, metrica_test) if c in hijos.columns]
+                    + cols_h
+                ]
                 mostrar = a_numerico(mostrar, cols_h).rename(columns=lambda c: (
                     c.removeprefix("metrics.").replace("params.", "hp_").replace("tag.model_family", "familia")
                     .replace("run_name", "run")
@@ -1049,3 +1062,224 @@ else:
         if isinstance(uri_modelo, str) and uri_modelo:
             st.caption("URI del modelo guardado en MLflow (el artefacto no está en el respaldo):")
             st.code(uri_modelo, language=None)
+
+    # ---------- ANÁLISIS (IMPORTANCIA 100% + ELO + MATRIZ DE CONFUSIÓN + PREDICCIONES) ----------
+    with t_ana:
+        familias_disp = list(dict.fromkeys([*MODELOS_REGISTRADOS.keys(), *analisis_por_fam.keys()]))
+        fam_sel = st.selectbox(
+            "Filtrar análisis por modelo",
+            familias_disp,
+            format_func=lambda k: f"{MODEL_FAMILY_LABELS.get(k, k)} ({MODELOS_REGISTRADOS.get(k, k)})",
+            key="filtro_analisis_familia",
+        )
+        info_fam = analisis_por_fam.get(fam_sel) or {}
+        elo_info = info_fam.get("elo")
+        cm_info = info_fam.get("confusion")
+        imp_df = info_fam.get("importancia")
+        pred_df = info_fam.get("predicciones")
+        png_path = info_fam.get("grafico_path")
+
+        if elo_info:
+            e1, e2, e3 = st.columns(3)
+            e1.metric("Prob. local modelo (prom.)", fmt(elo_info.get("prob_local_modelo_mean")))
+            e2.metric("Prob. local Elo (prom.)", fmt(elo_info.get("prob_local_elo_mean")))
+            e3.metric("Correlación vs Elo", fmt(elo_info.get("correlacion_elo")))
+            extras = []
+            if elo_info.get("prob_empate_modelo_mean") is not None:
+                extras.append(f"Empate prom.: {fmt(elo_info['prob_empate_modelo_mean'])}")
+            if elo_info.get("prob_visitante_modelo_mean") is not None:
+                extras.append(f"Visitante prom.: {fmt(elo_info['prob_visitante_modelo_mean'])}")
+            extras.append(f"Partidos test: {elo_info.get('n_partidos', '—')}")
+            extras.append(f"run_id: `{elo_info.get('run_id', '—')}`")
+            st.caption(" · ".join(extras))
+        else:
+            st.info(f"Sin comparativa Elo respaldada para {MODEL_FAMILY_LABELS.get(fam_sel, fam_sel)}.")
+
+        st.subheader("Importancia de variables (normalizada al 100%)")
+        col_g, col_t = st.columns([1.4, 1])
+        with col_g:
+            if png_path and Path(png_path).exists():
+                st.image(
+                    str(png_path),
+                    caption=f"Importancia (% del total) · {MODEL_FAMILY_LABELS.get(fam_sel, fam_sel)}",
+                    width="stretch",
+                )
+            elif isinstance(imp_df, pd.DataFrame) and not imp_df.empty and "Importancia_Pct" in imp_df.columns:
+                st.bar_chart(imp_df.head(20).set_index("Feature")["Importancia_Pct"], horizontal=True)
+            else:
+                st.info("Sin gráfico de importancia respaldado para este modelo.")
+        with col_t:
+            if isinstance(imp_df, pd.DataFrame) and not imp_df.empty:
+                cols_mostrar = [c for c in ("Feature", "Importancia", "Importancia_Pct") if c in imp_df.columns]
+                st.dataframe(imp_df[cols_mostrar].head(30), width="stretch", hide_index=True)
+                if "Importancia_Pct" in imp_df.columns:
+                    st.caption(f"Suma total de todas las variables: {imp_df['Importancia_Pct'].sum():.2f}%")
+            else:
+                st.info("Sin tabla de importancia respaldada para este modelo.")
+
+        st.subheader("Matriz de confusión (última temporada / test)")
+        if cm_info and cm_info.get("counts"):
+            labels = cm_info.get("labels", ["Local", "Empate", "Visitante"])
+            modo_cm = st.radio(
+                "Vista de matriz",
+                ["Conteos", "Normalizada por fila (%)"],
+                horizontal=True,
+                key=f"modo_cm_{fam_sel}",
+            )
+            matriz_vals = cm_info["counts"] if modo_cm == "Conteos" else cm_info.get("normalized_row", cm_info["counts"])
+            df_cm = pd.DataFrame(matriz_vals, index=[f"Real: {l}" for l in labels], columns=[f"Pred: {l}" for l in labels])
+
+            c_m1, c_m2, c_m3, c_m4 = st.columns(4)
+            c_m1.metric("Accuracy", fmt(cm_info.get("accuracy")))
+            c_m2.metric("Evaluados", str(cm_info.get("n_evaluados", "—")))
+            c_m3.metric("Aciertos", str(cm_info.get("n_aciertos", "—")))
+            c_m4.metric("Fallos", str(cm_info.get("n_fallos", "—")))
+
+            if modo_cm == "Conteos":
+                st.dataframe(df_cm, width="stretch")
+            else:
+                st.dataframe(df_cm.map(lambda x: f"{float(x):.1f}%"), width="stretch")
+        else:
+            st.info("Sin matriz de confusión respaldada para este modelo.")
+
+        st.subheader("Predicciones puntuales y auditoría de aciertos / fallos")
+        if isinstance(pred_df, pd.DataFrame) and not pred_df.empty:
+            vista_p = pred_df.copy()
+            f_p1, f_p2, f_p3 = st.columns([1.2, 1.2, 1.6])
+            estado_sel = f_p1.selectbox("Estado", ["Todos", "Solo aciertos", "Solo fallos"], key=f"estado_pred_{fam_sel}")
+
+            ligas_pred = sorted(vista_p["league"].dropna().astype(str).unique()) if "league" in vista_p.columns else []
+            liga_pred_sel = f_p2.selectbox(
+                "Liga",
+                ["Todas"] + ligas_pred,
+                format_func=lambda l: "Todas" if l == "Todas" else nombre_liga(l),
+                key=f"liga_pred_{fam_sel}",
+            )
+            buscar_eq = f_p3.text_input("Buscar equipo", placeholder="ej. Real Madrid, Arsenal…", key=f"eq_pred_{fam_sel}")
+
+            if liga_pred_sel != "Todas" and "league" in vista_p.columns:
+                vista_p = vista_p[vista_p["league"].astype(str) == liga_pred_sel]
+
+            if "acierto" in vista_p.columns:
+                acierto_bool = vista_p["acierto"].fillna(False).astype(bool)
+                if estado_sel == "Solo aciertos":
+                    vista_p = vista_p[acierto_bool]
+                elif estado_sel == "Solo fallos":
+                    vista_p = vista_p[~acierto_bool]
+
+            if buscar_eq.strip():
+                q = buscar_eq.strip().lower()
+                mask_eq = (
+                    vista_p["home_team"].astype(str).str.lower().str.contains(q, na=False)
+                    | vista_p["away_team"].astype(str).str.lower().str.contains(q, na=False)
+                )
+                vista_p = vista_p[mask_eq]
+
+            if vista_p.empty:
+                st.info("No hay partidos que coincidan con los filtros seleccionados.")
+            else:
+                vista_p = vista_p.copy()
+                vista_p["Liga"] = vista_p["league"].map(nombre_liga) if "league" in vista_p.columns else "—"
+                vista_p["Fecha"] = pd.to_datetime(vista_p["date"], errors="coerce").dt.strftime("%d/%m/%Y")
+                marcador_real = np.where(
+                    pd.notna(vista_p["FTHG"]) & pd.notna(vista_p["FTAG"]),
+                    vista_p["FTHG"].fillna(0).astype(int).astype(str) + " - " + vista_p["FTAG"].fillna(0).astype(int).astype(str),
+                    "—",
+                )
+                vista_p["Marcador"] = marcador_real
+                vista_p["Estado"] = np.where(vista_p["acierto"].fillna(False).astype(bool), "✅ Acierto", "❌ Fallo")
+
+                cols_tabla = [
+                    "Fecha", "Liga", "matchday", "home_team", "Marcador", "away_team",
+                    "resultado_real", "resultado_predicho", "Estado",
+                    "prob_local", "prob_empate", "prob_visitante", "confianza_max",
+                ]
+                cols_tabla = [c for c in cols_tabla if c in vista_p.columns]
+                tabla_pred = vista_p[cols_tabla].rename(columns={
+                    "matchday": "Jornada",
+                    "home_team": "Local",
+                    "away_team": "Visitante",
+                    "resultado_real": "Real",
+                    "resultado_predicho": "Predicción",
+                    "prob_local": "P(Local)",
+                    "prob_empate": "P(Empate)",
+                    "prob_visitante": "P(Visitante)",
+                    "confianza_max": "Confianza",
+                })
+                st.dataframe(tabla_pred, width="stretch", hide_index=True, height=440)
+                st.download_button(
+                    "⬇️ Descargar predicciones filtradas (CSV)",
+                    data=tabla_pred.to_csv(index=False).encode("utf-8"),
+                    file_name=f"predicciones_{fam_sel}_{estado_sel.lower().replace(' ', '_')}.csv",
+                    mime="text/csv",
+                )
+        else:
+            st.info("Sin predicciones de la última temporada respaldadas para este modelo.")
+
+# ==========================================
+# SECCIÓN 4: PREDICCIONES DE PARTIDOS
+# ==========================================
+else:
+    st.title("🔮 Predicciones de partidos" + SUFIJO_LIGA)
+
+    dir_pred = RESPALDO_DIR / _cfg("ANALYSIS_RESPALDO_SUBDIR", "analisis")
+    probas = {"prob_local": "P(Local)", "prob_empate": "P(Empate)", "prob_visitante": "P(Visitante)"}
+    resultados = {"H": "Local", "D": "Empate", "A": "Visitante"}
+    liga_pred = globals().get("liga_sel")  # selector de la barra lateral
+
+    def leer_pred(nombre: str) -> pd.DataFrame:
+        ruta = dir_pred / nombre
+        if not ruta.exists():
+            return pd.DataFrame()
+        df = pd.read_parquet(ruta)
+        return df[df["liga"] == liga_pred] if liga_pred else df
+
+    tab_prox, tab_desemp = st.tabs(["Próxima jornada", "Desempeño"])
+
+    with tab_prox:
+        prox = leer_pred("proxima_jornada.parquet")
+        if prox.empty:
+            st.info("Sin predicciones. Ejecuta: `python -m src.modeling.predict --set jornada`")
+        else:
+            prox = prox.copy()
+            prox["Partido"] = prox["home_team"] + " vs " + prox["away_team"]
+            st.caption(f"Datos con resultados hasta {prox['ultimo_resultado'].max():%d/%m/%Y}")
+            if prox["date"].max() < pd.Timestamp.today().normalize():
+                st.warning("Esta jornada ya pasó: actualiza los datos y vuelve a predecir.")
+
+            acuerdo = prox.groupby(["liga", "Partido"])["prediccion"].nunique().eq(1)
+            st.metric("Partidos en que ambos modelos coinciden", f"{acuerdo.sum()} de {len(acuerdo)}")
+
+            barras = {v: st.column_config.ProgressColumn(v, format="percent", min_value=0, max_value=1)
+                      for v in probas.values()}
+            for modelo, g in prox.groupby("modelo"):
+                st.subheader(f"{modelo} (v{g['version'].iloc[0]})")
+                tabla = g.sort_values(["date", "Partido"]).rename(
+                    columns={**probas, "date": "Fecha", "prediccion": "Predicción"})
+                st.dataframe(
+                    tabla[["Fecha", "Partido", *probas.values(), "Predicción"]],
+                    column_config={**barras, "Fecha": st.column_config.DateColumn(format="DD/MM/YYYY")},
+                    hide_index=True, width="stretch",
+                )
+
+    with tab_desemp:
+        hist = leer_pred("predicciones_historicas.parquet")
+        if hist.empty:
+            st.info("Aún no hay predicciones históricas.")
+        else:
+            conjuntos = [c for c in ("test", "nuevo", "valid", "train") if c in set(hist["conjunto"])]
+            conjunto = st.selectbox("Conjunto", conjuntos, key="pred_conjunto")
+            hist = hist[(hist["conjunto"] == conjunto) & hist["resultado_real"].notna()]
+            if conjunto == "train":
+                st.caption("Train es in-sample: el desempeño se ve optimista.")
+            if hist.empty:
+                st.info("No hay partidos jugados con ese filtro.")
+            else:
+                orden = list(resultados.values())
+                for col, (modelo, g) in zip(st.columns(hist["modelo"].nunique()), hist.groupby("modelo")):
+                    col.metric(f"Accuracy · {modelo}", f"{g['acierto'].astype(float).mean():.1%}",
+                               help=f"{len(g)} partidos")
+                    matriz = pd.crosstab(g["resultado_real"].map(resultados),
+                                         g["prediccion"].map(resultados))
+                    col.caption("Matriz de confusión (filas: real, columnas: predicho)")
+                    col.dataframe(matriz.reindex(index=orden, columns=orden, fill_value=0))
