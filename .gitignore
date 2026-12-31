@@ -248,7 +248,8 @@ data/processed/*
 !data/processed/ligas_historico_features.parquet
 
 !respaldo_mlflow/
-!respaldo_mlflow/*
+!respaldo_mlflow/analisis/
+!respaldo_mlflow/analisis/*.parquet
 
 # Jupyter
 .ipynb_checkpoints/

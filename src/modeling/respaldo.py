@@ -487,6 +487,35 @@ def respaldar_sin_fallar() -> None:
         )
 
 
+ARCHIVOS_PREDICCIONES = ("proxima_jornada.parquet", "predicciones_historicas.parquet")
+
+
+def respaldar_predicciones() -> bool:
+    """Regenera y verifica los archivos del apartado 'Predicciones de partidos'."""
+    from src import config
+
+    try:
+        from src.modeling.predict import exportar_para_app
+        exportar_para_app("champion", None)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[respaldo] AVISO: no se regeneraron las predicciones: {exc}", file=sys.stderr)
+
+    carpeta = Path(config.MLFLOW_RESPALDO_DIR) / _plantillas_analisis()[0]
+    completo = True
+    for nombre in ARCHIVOS_PREDICCIONES:
+        ruta = carpeta / nombre
+        if not ruta.exists():
+            completo = False
+            print(f"[respaldo] FALTA: {ruta}", file=sys.stderr)
+            continue
+        df = pd.read_parquet(ruta)
+        fecha = datetime.fromtimestamp(ruta.stat().st_mtime)
+        ligas = df["liga"].value_counts().to_dict()
+        print(f"[respaldo] {nombre} ({fecha:%d/%m/%Y %H:%M}) filas por liga: {ligas}",
+              file=sys.stderr)
+    return completo
+
+
 def main() -> None:
     import argparse
 
@@ -494,6 +523,9 @@ def main() -> None:
     parser.add_argument("--dir", default=None, help="Carpeta de destino.")
     args = parser.parse_args()
     exportar_respaldo(args.dir)
+    # Las predicciones siempre viven en la carpeta de respaldo del proyecto
+    if args.dir is None and not respaldar_predicciones():
+        sys.exit(1)
 
 
 if __name__ == "__main__":
