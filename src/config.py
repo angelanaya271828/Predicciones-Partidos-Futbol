@@ -49,8 +49,6 @@ EXTERNAL_DATA_DIR = DATA_DIR / "external"
 MODELS_DIR = PROJECT_ROOT / "models"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 NOTEBOOKS_DIR = PROJECT_ROOT / "notebooks"
-
-# Carpeta del consolidado multiliga (los backups viven en consolidado/backups)
 CONSOLIDATED_DIR = RAW_DATA_DIR / "consolidado"
 
 # ============================================================
@@ -220,19 +218,17 @@ PROCESSED_FEATURES_DATASET_PATH = PROCESSED_DATA_DIR / "ligas_historico_features
 # ============================================================
 
 # --- Esquema de validación (temporadas = año de inicio) ---
-PRIMERA_TEMPORADA_MODELO = 2016   # 2015 se excluye (arranque en frío)
-TEMPORADA_TEST = 2025             # última temporada completa
-TEMPORADA_FUTURO = 2026           # en curso: fuera del modelo por ahora
-MIN_TEMPORADAS_TRAIN = 4          # primer fold walk-forward valida en 2021
+PRIMERA_TEMPORADA_MODELO = 2016
+TEMPORADA_TEST = 2025
+TEMPORADA_FUTURO = 2026
+MIN_TEMPORADAS_TRAIN = 4
 
-# --- Target ---
 COLUMNA_TARGET = "FTR"
 MAPA_TARGET = {"H": 0, "D": 1, "A": 2}
 CLASES = ("Local", "Empate", "Visitante")
 
-# --- XGBoost ---
 XGB_LEARNING_RATE = 0.03
-XGB_N_ESTIMATORS_MAX = 1000       # tope; el número final se elige en validación
+XGB_N_ESTIMATORS_MAX = 1000
 XGB_PARAM_GRID = {
     "max_depth": [2, 3, 4],
     "min_child_weight": [5, 20],
@@ -240,8 +236,6 @@ XGB_PARAM_GRID = {
     "colsample_bytree": [0.7],
     "reg_lambda": [1.0, 10.0],
 }
-# Espacio de búsqueda para Optuna (cubre y amplía la grilla).
-#   int/float: {"type", "low", "high", "log"(opcional)}; categorical: {"type", "choices"}
 XGB_OPTUNA_SPACE = {
     "max_depth": {"type": "int", "low": 2, "high": 6},
     "min_child_weight": {"type": "int", "low": 4, "high": 50, "log": True},
@@ -251,8 +245,6 @@ XGB_OPTUNA_SPACE = {
 }
 OPTUNA_N_TRIALS = 40
 OPTUNA_SEED = RANDOM_STATE
-
-# Parámetros del candidato cuando no se hace búsqueda previa
 XGB_PARAMS_POR_DEFECTO = {
     "max_depth": 3,
     "min_child_weight": 20,
@@ -261,45 +253,52 @@ XGB_PARAMS_POR_DEFECTO = {
     "reg_lambda": 10.0,
 }
 
-# --- Regresión logística (multinomial, con imputación y estandarización) ---
-LOGIT_MODEL_NAME = "logit"                    # nombre del modelo en runs y parámetros
-LOGIT_MODEL_FAMILY = "logistic_regression"    # etiqueta model_family de los runs
+LOGIT_MODEL_NAME = "logit"
+LOGIT_MODEL_FAMILY = "logistic_regression"
 LOGIT_MAX_ITER = 2000
-# C = inverso de la regularización L2 (más chico = más regularizado).
-LOGIT_PARAM_GRID = {
-    "C": [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0],
-}
-LOGIT_OPTUNA_SPACE = {
-    "C": {"type": "float", "low": 1e-3, "high": 10.0, "log": True},
-}
+LOGIT_PARAM_GRID = {"C": [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0]}
+LOGIT_OPTUNA_SPACE = {"C": {"type": "float", "low": 1e-3, "high": 10.0, "log": True}}
 LOGIT_PARAMS_POR_DEFECTO = {"C": 0.05}
 
-# --- MLflow: nombres (único lugar donde se definen) ---
-EXPERIMENT_NAME = "laliga-modelado"          # experimento en MLflow
-REGISTERED_MODEL_NAME = "laliga-xgboost"     # nombre en el Model Registry
-MODEL_NAME = "xgboost"                       # nombre del modelo en runs y parámetros
-MODEL_FAMILY = "xgboost"                     # etiqueta model_family de los runs
-BASELINE_REFERENCE = "elo_logit"             # baseline que el candidato debe superar
+MLFLOW_PREFIX = "futbol"
+EXPERIMENT_NAME = f"{MLFLOW_PREFIX}-modelado"
+REGISTERED_MODEL_NAME = f"{MLFLOW_PREFIX}-xgboost"
+MODEL_NAME = "xgboost"
+MODEL_FAMILY = "xgboost"
+BASELINE_REFERENCE = "elo_logit"
 
-# Métrica con la que se elige y se promueve (siempre de validación, nunca de test)
+MODELOS_REGISTRADOS = {
+    MODEL_FAMILY: REGISTERED_MODEL_NAME,          # futbol-xgboost
+    LOGIT_MODEL_FAMILY: f"{MLFLOW_PREFIX}-logit", # futbol-logit
+}
+
+MODEL_FAMILY_LABELS = {
+    MODEL_FAMILY: "XGBoost",
+    LOGIT_MODEL_FAMILY: "Regresión logística",
+}
+
+MODEL_FAMILY_RUN_PATTERNS = {
+    MODEL_FAMILY: ("xgboost", "champion"),
+    LOGIT_MODEL_FAMILY: ("logit", "champion"),
+}
+
 SELECTION_METRIC = "validation_log_loss"
-SELECTION_DIRECTION = "min"                  # "min" o "max"
+SELECTION_DIRECTION = "min"
 
-# --- MLflow: almacenamiento ---
-# SQLite relativo a la raíz del proyecto (ejecuta siempre desde la raíz).
 MLFLOW_DB_PATH = PROJECT_ROOT / "mlflow.db"
 MLFLOW_TRACKING_URI = os.getenv(
     "MLFLOW_TRACKING_URI", f"sqlite:///{MLFLOW_DB_PATH.as_posix()}"
 )
 MLFLOW_ARTIFACTS_DIR = PROJECT_ROOT / "mlartifacts"
 MODELING_OUTPUT_DIR = REPORTS_DIR / "modelado"
-
-# Mejora mínima (en la métrica de selección) para promover un modelo:
-# frente al baseline de referencia y frente al champion vigente.
 MIN_IMPROVEMENT_METRICA = 0.003
 
-
-# Respaldo de MLflow en parquet (se versiona en git; lo lee la app en Streamlit Cloud
-# en lugar de mlflow.db). Se regenera tras entrenar/promover y con
-# `python -m src.modeling.respaldo`.
 MLFLOW_RESPALDO_DIR = PROJECT_ROOT / "respaldo_mlflow"
+
+# Nombres de archivos de análisis (locales en MODELING_OUTPUT_DIR y respaldados en MLFLOW_RESPALDO_DIR)
+ANALYSIS_IMPORTANCE_PARQUET_TEMPLATE = "importancia_variables_{family}.parquet"
+ANALYSIS_IMPORTANCE_PNG_TEMPLATE = "feature_importance_{family}.png"
+ANALYSIS_ELO_JSON_TEMPLATE = "comparativa_elo_{family}.json"
+ANALYSIS_CONFUSION_JSON_TEMPLATE = "matriz_confusion_{family}.json"
+ANALYSIS_PREDICTIONS_PARQUET_TEMPLATE = "predicciones_test_{family}.parquet"
+ANALYSIS_RESPALDO_SUBDIR = "analisis"

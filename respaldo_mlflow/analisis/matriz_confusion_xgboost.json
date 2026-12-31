@@ -1,0 +1,49 @@
+{
+  "model_family": "xgboost",
+  "registered_model": "futbol-xgboost",
+  "run_id": "1a1d3e3800914bcba2250fb00bcf7ee0",
+  "season": 2025,
+  "labels": [
+    "Local",
+    "Empate",
+    "Visitante"
+  ],
+  "counts": [
+    [
+      276,
+      3,
+      69
+    ],
+    [
+      120,
+      1,
+      76
+    ],
+    [
+      108,
+      2,
+      105
+    ]
+  ],
+  "normalized_row": [
+    [
+      79.31,
+      0.86,
+      19.83
+    ],
+    [
+      60.91,
+      0.51,
+      38.58
+    ],
+    [
+      50.23,
+      0.93,
+      48.84
+    ]
+  ],
+  "n_evaluados": 760,
+  "n_aciertos": 382,
+  "n_fallos": 378,
+  "accuracy": 0.5026315789473684
+}

@@ -1,5 +1,6 @@
 """Punto de entrada de entrenamiento (desde la raíz del proyecto).
 
+
     python -m src.modeling.train baselines
     python -m src.modeling.train search --method grid
     python -m src.modeling.train search --method optuna [--n-trials 50]

@@ -1,0 +1,9 @@
+{
+  "model_family": "xgboost",
+  "registered_model": "futbol-xgboost",
+  "run_id": "1a1d3e3800914bcba2250fb00bcf7ee0",
+  "n_partidos": 760,
+  "prob_local_modelo_mean": 0.4404434819166598,
+  "prob_empate_modelo_mean": 0.2505466116984424,
+  "prob_visitante_modelo_mean": 0.30900990686526425
+}

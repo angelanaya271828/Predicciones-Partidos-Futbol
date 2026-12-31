@@ -7,21 +7,33 @@ Estructura de runs (un único experimento):
 
 La búsqueda solo selecciona con métricas de validación. Las métricas de test
 se registran únicamente como reporte.
+
+Si el experimento quedó con borrado lógico, MLflow no deja reutilizar su
+nombre: configure() lo elimina DEFINITIVAMENTE (mlflow gc) y crea uno nuevo y
+vacío. Antes copia la base SQLite (los artefactos borrados no se recuperan).
+También elimina del Model Registry las versiones que vienen de ese experimento
+(incluido el champion), y el modelo registrado si se queda sin versiones.
 """
 
 import hashlib
 import json
 import platform
 import shutil
+import sqlite3
 import subprocess  # nosec B404
+import sys
 import tempfile
 import zipfile
+from contextlib import closing
+from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import mlflow
 import numpy as np
 import pandas as pd
+from mlflow import MlflowClient
+from mlflow.entities import ViewType
 
 from src import config
 from src.modeling.validation import calcular_sha256
@@ -32,7 +44,7 @@ COLUMNAS_PROBA = ["prob_local", "prob_empate", "prob_visitante"]
 
 # Archivos generados que no cuentan como "cambios sin commit".
 GENERATED_PATHS = (
-    "data", "reports", "models", "mlartifacts", "mlruns", "mlflow.db", "respaldo_mlflow",
+    "data", "reports", "models", "mlartifacts", "mlruns", "mlflow.db*", "respaldo_mlflow",
 )
 
 
@@ -126,7 +138,72 @@ def _formato_params(params: dict) -> str:
 
 
 # ============================================================
-# 2. REGISTRO DE EXPERIMENTOS
+# 2. PURGA DE UN EXPERIMENTO ELIMINADO
+# ============================================================
+
+def _paginar(buscar, *args, **kwargs) -> list:
+    elementos, token = [], None
+    while True:
+        pagina = buscar(*args, page_token=token, **kwargs)
+        elementos.extend(pagina)
+        token = pagina.token
+        if not token:
+            return elementos
+
+
+def _purgar_experimento(experiment_id: str) -> None:
+    """Borra definitivamente un experimento ya eliminado, para liberar su nombre."""
+    uri = config.MLFLOW_TRACKING_URI
+    if not uri.startswith("sqlite:///"):
+        raise RuntimeError(f"La purga automática solo admite SQLite local, no {uri!r}.")
+
+    client = MlflowClient(tracking_uri=uri)
+    run_ids = [
+        r.info.run_id
+        for r in _paginar(client.search_runs, [experiment_id], run_view_type=ViewType.ALL)
+    ]
+    model_ids = [m.model_id for m in _paginar(client.search_logged_models, [experiment_id])]
+
+    base = uri.removeprefix("sqlite:///")
+    copia = f"{base}.{datetime.now():%Y%m%d-%H%M%S}.bak"
+    with closing(sqlite3.connect(base)) as origen, closing(sqlite3.connect(copia)) as destino:
+        origen.backup(destino)
+
+    # Las versiones que usan estos modelos impedirían la purga.
+    versiones = [
+        v for v in _paginar(client.search_model_versions)
+        if v.run_id in run_ids
+        or any(i in (v.source or "") for i in [*run_ids, *model_ids])
+    ]
+    for v in versiones:
+        client.delete_model_version(v.name, v.version)
+        print(f"Eliminado del Model Registry: {v.name} v{v.version}")
+    for nombre in {v.name for v in versiones}:
+        if not client.search_model_versions(f"name = '{nombre}'"):
+            client.delete_registered_model(nombre)
+
+    # Sin --run-ids, gc borra además las runs eliminadas de otros experimentos.
+    # Si este no tiene ninguna, se crea una vacía solo para poder acotarlo.
+    if not run_ids:
+        client.restore_experiment(experiment_id)
+        run_ids = [client.create_run(experiment_id).info.run_id]
+        client.delete_experiment(experiment_id)
+
+    subprocess.run(  # nosec B603
+        [
+            sys.executable, "-m", "mlflow", "gc",
+            "--backend-store-uri", uri,
+            "--tracking-uri", uri,
+            "--experiment-ids", experiment_id,
+            "--run-ids", ",".join(run_ids),
+        ],
+        check=True,
+    )
+    print(f"Experimento {config.EXPERIMENT_NAME!r} purgado. Copia de la base: {copia}")
+
+
+# ============================================================
+# 3. REGISTRO DE EXPERIMENTOS
 # ============================================================
 
 class RegistroExperimentos:
@@ -135,7 +212,7 @@ class RegistroExperimentos:
     PAQUETES = ("mlflow", "pandas", "pyarrow", "numpy", "scikit-learn", "xgboost")
 
     def configure(self) -> str:
-        """Configura el único experimento y devuelve su id."""
+        """Configura el único experimento (purgando el eliminado) y devuelve su id."""
         artifacts = config.MLFLOW_ARTIFACTS_DIR
         artifacts.mkdir(parents=True, exist_ok=True)
 
@@ -143,14 +220,8 @@ class RegistroExperimentos:
         experiment = mlflow.get_experiment_by_name(config.EXPERIMENT_NAME)
 
         if experiment is not None and experiment.lifecycle_stage == "deleted":
-            raise RuntimeError(
-                f"El experimento {config.EXPERIMENT_NAME!r} está eliminado (borrado lógico) "
-                "y MLflow no permite reutilizar su nombre. Opciones: borrarlo "
-                "definitivamente con "
-                f"'mlflow gc --backend-store-uri {config.MLFLOW_TRACKING_URI}', "
-                f"restaurarlo con 'mlflow experiments restore --experiment-id "
-                f"{experiment.experiment_id}', o cambiar EXPERIMENT_NAME en config.py."
-            )
+            _purgar_experimento(experiment.experiment_id)
+            experiment = None  # se crea de nuevo, desde cero
 
         return (
             experiment.experiment_id

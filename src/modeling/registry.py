@@ -28,7 +28,7 @@ from mlflow.tracking import MlflowClient
 from src import config
 from src.modeling import respaldo
 
-app = typer.Typer(help="Inspección y promoción controlada de candidatos LaLiga.")
+app = typer.Typer(help="Inspección y promoción controlada de candidatos de predicción de fútbol.")
 
 REQUIRED_TAGS = ("git_commit", "data_version", "model_family")
 DEFAULT_ALIAS = "champion"
@@ -75,6 +75,11 @@ def _experiment(client: MlflowClient):
     experiment = client.get_experiment_by_name(config.EXPERIMENT_NAME)
     if experiment is None:
         raise ValueError(f"No existe el experimento {config.EXPERIMENT_NAME!r}.")
+    if experiment.lifecycle_stage == "deleted":
+        raise ValueError(
+            f"El experimento {config.EXPERIMENT_NAME!r} está eliminado. Ejecuta "
+            "'python -m src.modeling.train baselines' para crearlo de nuevo."
+        )
     return experiment
 
 
@@ -198,12 +203,12 @@ def promote_candidate(
         raise ValueError("Documenta la selección en --reason (al menos 12 caracteres).")
 
     alias = _validate_alias(alias)
-    name = config.REGISTERED_MODEL_NAME
     metric = config.SELECTION_METRIC
     direction = config.SELECTION_DIRECTION
     baseline = config.BASELINE_REFERENCE
 
     run, uri = validate_candidate(client, run_id)
+    name = config.MODELOS_REGISTRADOS[run.data.tags["model_family"]]
     valor = run.data.metrics[metric]
 
     # ---- Comparación contra el baseline de referencia ----
@@ -353,31 +358,33 @@ def backup_cmd():
 
 @app.command("status")
 def status_cmd():
-    """Verifica la versión con alias champion y si su modelo puede cargarse."""
+    """Muestra el champion de cada tipo de modelo y si puede cargarse."""
     client = _tracking_client()
-    name = config.REGISTERED_MODEL_NAME
+    estado = []
 
-    try:
-        version = client.get_model_version_by_alias(name, DEFAULT_ALIAS)
-    except Exception as exc:
-        typer.echo(json.dumps(
-            {"name": name, "alias": "ausente", "detail": str(exc)},
-            indent=2, ensure_ascii=False,
-        ))
-        return
+    for family, name in config.MODELOS_REGISTRADOS.items():
+        try:
+            version = client.get_model_version_by_alias(name, DEFAULT_ALIAS)
+        except MlflowException as exc:
+            estado.append({"name": name, "model_family": family,
+                           "alias": "ausente", "detail": str(exc)})
+            continue
 
-    uri = f"models:/{name}@{DEFAULT_ALIAS}"
-    loaded = _load_registered_model(uri)
-    typer.echo(json.dumps({
-        "name": name,
-        "version": str(version.version),
-        "source_run_id": version.tags.get("source_run_id"),
-        "git_commit": version.tags.get("git_commit"),
-        "data_version": version.tags.get("data_version"),
-        "selection_value": version.tags.get("selection_value"),
-        "load_uri": uri,
-        "signature_present": loaded.metadata.signature is not None,
-    }, indent=2, ensure_ascii=False))
+        uri = f"models:/{name}@{DEFAULT_ALIAS}"
+        loaded = _load_registered_model(uri)
+        estado.append({
+            "name": name,
+            "model_family": family,
+            "version": str(version.version),
+            "source_run_id": version.tags.get("source_run_id"),
+            "git_commit": version.tags.get("git_commit"),
+            "data_version": version.tags.get("data_version"),
+            "selection_value": version.tags.get("selection_value"),
+            "load_uri": uri,
+            "signature_present": loaded.metadata.signature is not None,
+        })
+
+    typer.echo(json.dumps(estado, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":
